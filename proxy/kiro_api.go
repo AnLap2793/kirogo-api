@@ -13,10 +13,26 @@ import (
 	"time"
 )
 
+// kiroServiceHost returns the correct AWS host for a Kiro/Q service in the given
+// region. Amazon Q is regional (q.{region}.amazonaws.com), but the CodeWhisperer
+// REST/data-plane host only exists in us-east-1 — every other region is served by
+// the regional Amazon Q host instead. So for any non-us-east-1 region the
+// "codewhisperer" service collapses onto q.{region}.amazonaws.com; there is
+// deliberately no codewhisperer.{region} host outside us-east-1.
+func kiroServiceHost(service, region string) string {
+	region = strings.TrimSpace(region)
+	if region == "" {
+		region = "us-east-1"
+	}
+	if service == "codewhisperer" && region == "us-east-1" {
+		return "codewhisperer.us-east-1.amazonaws.com"
+	}
+	return fmt.Sprintf("q.%s.amazonaws.com", region)
+}
+
 // kiroRestBase returns the region-specific REST API base URL for the account.
 func kiroRestBase(account *config.Account) string {
-	apiRegion := account.EffectiveApiRegion()
-	return fmt.Sprintf("https://codewhisperer.%s.amazonaws.com", apiRegion)
+	return "https://" + kiroServiceHost("codewhisperer", account.EffectiveApiRegion())
 }
 
 // GetUsageLimits 获取账户使用量和订阅信息

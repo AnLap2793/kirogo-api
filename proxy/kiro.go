@@ -342,17 +342,18 @@ func CallKiroAPI(account *config.Account, payload *KiroPayload, callback *KiroSt
 		// Update the origin field for the selected endpoint.
 		payload.ConversationState.CurrentMessage.UserInputMessage.Origin = ep.Origin
 
-		// Build region-specific URL and host
+		// Build region-specific URL and host. The CodeWhisperer host only exists
+		// in us-east-1; every other region is served by the regional Amazon Q host
+		// (see kiroServiceHost).
 		apiRegion := account.EffectiveApiRegion()
-		var endpointURL string
+		var host string
 		switch ep.Name {
 		case "CodeWhisperer":
-			endpointURL = fmt.Sprintf("https://codewhisperer.%s.amazonaws.com/generateAssistantResponse", apiRegion)
-		case "AmazonQ":
-			endpointURL = fmt.Sprintf("https://q.%s.amazonaws.com/generateAssistantResponse", apiRegion)
-		default: // Kiro IDE
-			endpointURL = fmt.Sprintf("https://q.%s.amazonaws.com/generateAssistantResponse", apiRegion)
+			host = kiroServiceHost("codewhisperer", apiRegion)
+		default: // AmazonQ, Kiro IDE
+			host = kiroServiceHost("q", apiRegion)
 		}
+		endpointURL := fmt.Sprintf("https://%s/generateAssistantResponse", host)
 
 		reqBody, _ := json.Marshal(payload)
 		req, err := http.NewRequest("POST", endpointURL, bytes.NewReader(reqBody))
@@ -361,10 +362,6 @@ func CallKiroAPI(account *config.Account, payload *KiroPayload, callback *KiroSt
 			continue
 		}
 
-		host := ""
-		if parsedURL, parseErr := url.Parse(endpointURL); parseErr == nil {
-			host = parsedURL.Host
-		}
 		headerValues := buildStreamingHeaderValues(account, host)
 
 		req.Header.Set("Content-Type", "application/json")
