@@ -7,8 +7,20 @@
 
 ## Overview
 - **Priority:** critical cho multi-turn
-- **Status:** pending
+- **Status:** ✅ done (2026-07-26) — replay cache landed, 13 test xanh.
 - Giữ signed reasoning items và tool-call linkage giữa các lượt Codex.
+
+## Kết quả triển khai
+- `proxy/codex_reasoning_replay.go`: cache in-memory bounded(512)+TTL(30ph), thread-safe,
+  deep-copy mọi read/write, evict-oldest, key = account\x00model\x00sessionKey (empty→no replay).
+  `codexReplayScopes` (lookup=previous_response_id, store=respID), `isCodexInvalidReasoningErr`.
+- `codex_sink.go`: capture signed reasoning(có encrypted_content)+function_call qua onOutputItem;
+  store on completed (không store incomplete/failed); `codexReplayItems` lookup.
+- `codex_backend.go`: invalid-signature error → evict lookup scope.
+- `responses_handler.go`: breq.SessionKey = respID (store key cho multi-turn chain).
+- Session key: Responses chain (previous_response_id↔respID). Chat/Claude không có stable key → no replay.
+- Tests: put/get/deepcopy-isolation/TTL/evict/bounded, scope isolation account/model/session,
+  item classify, invalid-sig detect, **e2e 2-turn replay**, không-cache-khi-incomplete.
 
 ## Requirements
 - Capture full reasoning output item gồm `encrypted_content`; không chỉ text callback.

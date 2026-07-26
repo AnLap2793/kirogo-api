@@ -135,6 +135,13 @@ func (b *CodexBackend) Call(ctx context.Context, account *config.Account, req *B
 	sink := newCodexCallbackSink(account, req, callback)
 	term, err := parseCodexSSE(resp.Body, sink)
 	if err != nil {
+		// An invalid/expired signed reasoning item means the replayed scope is
+		// stale: drop it so the next turn starts fresh instead of resending it.
+		if isCodexInvalidReasoningErr(err) {
+			if lookupScope, _ := codexReplayScopes(account, req); lookupScope != "" {
+				codexReplay.evict(lookupScope)
+			}
+		}
 		if callback != nil && callback.OnError != nil {
 			callback.OnError(err)
 		}

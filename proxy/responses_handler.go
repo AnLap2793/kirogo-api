@@ -128,6 +128,9 @@ func (h *Handler) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) 
 
 	apiKeyID := apiKeyIDFromContext(r.Context())
 	respID := generateResponseID()
+	// Store this turn's signed reasoning under its response id so a follow-up turn
+	// that sends previous_response_id can replay it (Codex multi-turn).
+	breq.SessionKey = respID
 
 	if req.Stream {
 		h.handleResponsesStream(w, breq, kiroPayload, actualModel, thinking, estimatedInputTokens,
