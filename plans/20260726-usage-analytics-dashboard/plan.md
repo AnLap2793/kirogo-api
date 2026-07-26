@@ -1,7 +1,7 @@
 ---
 title: "Usage Analytics Dashboard"
 description: "Per-request usage metrics store + admin dashboard tab for analyzing how clients use the proxy."
-status: pending
+status: in-progress
 priority: P2
 effort: 24h
 branch: main
@@ -46,11 +46,11 @@ record, no time dimension, no breakdowns.
 ## Phases
 | # | Phase | Status | Depends on |
 |---|---|---|---|
-| 01 | [Metrics core: record, recorder, JSONL store](phase-01-metrics-core-record-and-recorder.md) | pending | — |
-| 02 | [Rollups, retention, query layer](phase-02-rollups-retention-and-query.md) | pending | 01 |
-| 03 | [Admin REST endpoints](phase-03-admin-usage-api-endpoints.md) | pending | 02 |
-| 04 | [Dashboard tab shell + stat tiles + i18n](phase-04-dashboard-tab-shell-and-tiles.md) | pending | 03 contract frozen (can run parallel to 03) |
-| 05 | [Charts, breakdowns, request log, filters](phase-05-charts-breakdowns-request-log.md) | pending | 03, 04 |
+| 01 | [Metrics core: record, recorder, JSONL store](phase-01-metrics-core-record-and-recorder.md) | ✅ done (30bd9d3, review-fixed c9b6edb) | — |
+| 02 | [Rollups, retention, query layer](phase-02-rollups-retention-and-query.md) | ✅ done (cdf950b, review-fixed 951503d) | 01 |
+| 03 | [Admin REST endpoints](phase-03-admin-usage-api-endpoints.md) | ✅ done (f75d80e) | 02 |
+| 04 | [Dashboard tab shell + stat tiles + i18n](phase-04-dashboard-tab-shell-and-tiles.md) | ✅ done (4436c94) | 03 contract frozen (can run parallel to 03) |
+| 05 | [Charts, breakdowns, request log, filters](phase-05-charts-breakdowns-request-log.md) | 🔄 in progress | 03, 04 |
 | 06 | [Tests, docs, rollout](phase-06-tests-docs-and-rollout.md) | pending | 05 |
 | 07 | [Vietnamese locale (whole panel)](phase-07-vietnamese-locale.md) | pending | 05 (needs final dashboard key list) |
 

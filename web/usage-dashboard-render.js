@@ -127,6 +127,13 @@
     toggleClass('usageDisabledState', 'hidden', !disabled);
     toggleClass('usageEmptyState', 'hidden', !empty);
     toggleClass('usageTilesGrid', 'hidden', hasError || disabled);
+    // Chart/breakdown/log panels (phase 05): hidden alongside the tile grid
+    // on the overall disabled/error path; each panel otherwise renders its
+    // own empty/loading/error state independently (see usage-chart-panel.js
+    // / usage-breakdowns.js / usage-log.js), so "empty" isn't included here.
+    toggleClass('usageChartMount', 'hidden', hasError || disabled);
+    toggleClass('usageBreakdownMount', 'hidden', hasError || disabled);
+    toggleClass('usageLogMount', 'hidden', hasError || disabled);
 
     if (hasError && K) {
       const el = $('usageErrorState');

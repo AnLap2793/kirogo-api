@@ -680,18 +680,22 @@
       document.body.appendChild(t);
       // Injected <script> elements run as soon as they finish loading unless
       // async is explicitly disabled, so `defer` (a no-op here) cannot be
-      // relied on for ordering. usage-dashboard-render.js and
-      // usage-dashboard.js must load and execute (in that order) before
-      // app.js so `window.UsageDashboard` exists when app.js wires
-      // switchTab/setLang hooks to it.
-      var ur = document.createElement('script');
-      ur.src = '/admin/usage-dashboard-render.js?v=' + v;
-      ur.async = false;
-      document.body.appendChild(ur);
-      var u = document.createElement('script');
-      u.src = '/admin/usage-dashboard.js?v=' + v;
-      u.async = false;
-      document.body.appendChild(u);
+      // relied on for ordering. Every usage-*.js file below must load and
+      // execute, in this dependency order, before app.js so
+      // `window.UsageDashboard` (and everything it calls into) exists when
+      // app.js wires switchTab/setLang hooks to it. Phase 05 adds:
+      // usage-charts.js (pure SVG/bar-list primitives), usage-dashboard-api.js
+      // (pure fetch wrappers), usage-chart-panel.js/usage-breakdowns.js/
+      // usage-log.js (panel renderers, depend on usage-charts.js),
+      // usage-panel-events.js (delegated event wiring).
+      ['usage-charts.js', 'usage-dashboard-api.js', 'usage-dashboard-render.js',
+        'usage-chart-panel.js', 'usage-breakdowns.js', 'usage-log.js',
+        'usage-panel-events.js', 'usage-dashboard.js'].forEach(function (name) {
+        var el = document.createElement('script');
+        el.src = '/admin/' + name + '?v=' + v;
+        el.async = false;
+        document.body.appendChild(el);
+      });
       var s = document.createElement('script');
       s.src = '/admin/app.js?v=' + v;
       s.async = false;

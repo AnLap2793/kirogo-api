@@ -9,8 +9,8 @@
 
 ## Overview
 - **Priority:** P1
-- **Status:** pending
-- **Effort:** ~4h
+- **Status:** completed
+- **Effort:** ~4h (actual: see reports/phase-05-implementation-report.md)
 - Time-series chart, four breakdown views, and a filterable recent-request log — all hand-rolled,
   no chart library.
 
@@ -109,17 +109,18 @@ Refetch matrix (avoid refetching everything on every interaction):
 7. Manual pass: 24h/7d/30d, dark mode, 640 px, empty data, API 500.
 
 ## Todo List
-- [ ] `usage-charts.js` line chart + bar list
-- [ ] Chart mount + requests/tokens toggle + granularity note
-- [ ] Breakdown dim tabs (model/account/apikey/endpoint) + status strip
-- [ ] `__other__` row rendering
-- [ ] Request log table + markers (stream/thinking/tools/est.)
-- [ ] Server-side filters wired to query params
-- [ ] Pagination (offset/limit, prev/next, total)
-- [ ] Refetch matrix implemented (no full refetch on dim/page change)
-- [ ] CSS additions + dark mode check
-- [ ] `usage.chart|by|log|filter.*` keys in en + zh
-- [ ] Escaping on every cell
+- [x] `usage-charts.js` line chart + bar list
+- [x] Chart mount + requests/tokens toggle + granularity note
+- [x] Breakdown dim tabs (model/account/apikey/endpoint/status — status folded into the tab strip
+      rather than a separate always-on strip, see implementation report Deviations)
+- [x] `__other__` row rendering
+- [x] Request log table + markers (stream/thinking/tools/est.)
+- [x] Server-side filters wired to query params
+- [x] Pagination (offset/limit, prev/next, total)
+- [x] Refetch matrix implemented (no full refetch on dim/page change)
+- [x] CSS additions + dark mode check
+- [x] `usage.chart|by|log|filter.*` keys in en + zh
+- [x] Escaping on every cell
 
 ## Success Criteria
 - 30 d / hourly (720 points) renders without visible jank; chart is a single `innerHTML` write.
