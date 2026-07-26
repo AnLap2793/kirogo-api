@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -8,7 +9,9 @@ import (
 	"kiro-go/config"
 	"kiro-go/logger"
 	"kiro-go/pool"
+	"kiro-go/usage"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,6 +41,11 @@ type Handler struct {
 	modelsCacheTime int64
 	promptCache     *promptCacheTracker
 	tokenRefreshMu  sync.Mutex
+	// usage records one Record per completed request for the admin analytics
+	// dashboard. Nil when usageAnalytics is disabled in config; Recorder's
+	// methods are all nil-receiver safe, so call sites never need to branch.
+	usage     *usage.Recorder
+	closeOnce sync.Once
 }
 
 type thinkingStreamSource int
@@ -213,6 +221,16 @@ func NewHandler() *Handler {
 	// 启动时应用代理配置
 	applyProxyConfig(config.GetProxyURL())
 
+	// Wire pool's error-classification helpers into usage without usage
+	// importing pool directly (usage/ is stdlib+logger only by design).
+	usage.SetClassifiers(pool.IsAuthFailure, pool.IsSuspensionError)
+
+	usageCfg := config.GetUsageConfig()
+	usageRecorder := usage.New(usage.Options{
+		Dir:     filepath.Join(config.GetConfigDir(), "usage"),
+		Enabled: usageCfg.Enabled,
+	})
+
 	totalReq, successReq, failedReq, totalTokens, totalCredits := config.GetStats()
 	h := &Handler{
 		pool:            pool.GetPool(),
@@ -225,6 +243,7 @@ func NewHandler() *Handler {
 		stopRefresh:     make(chan struct{}),
 		stopStatsSaver:  make(chan struct{}),
 		promptCache:     newPromptCacheTracker(defaultPromptCacheTTL),
+		usage:           usageRecorder,
 	}
 	// 启动后台刷新
 	go h.backgroundRefresh()
@@ -233,6 +252,19 @@ func NewHandler() *Handler {
 	// 清理过期的 stored responses（>30 天）
 	go purgeExpiredResponses(responsesDefaultTTL)
 	return h
+}
+
+// Close performs a graceful shutdown of Handler's background goroutines and
+// flushes any buffered usage records. Intended to be called once, after
+// http.Server.Shutdown has returned (i.e. once all in-flight requests have
+// completed) — see main.go. Safe to call even if usage analytics are
+// disabled (h.usage is nil-safe).
+func (h *Handler) Close(ctx context.Context) error {
+	h.closeOnce.Do(func() {
+		close(h.stopRefresh)
+		close(h.stopStatsSaver)
+	})
+	return h.usage.Close(ctx)
 }
 
 // backgroundRefresh 后台定时刷新账户信息
@@ -809,6 +841,9 @@ func (h *Handler) handleClaudeMessagesInternal(w http.ResponseWriter, r *http.Re
 	// 解析模型和 thinking 模式
 	thinkingCfg := config.GetThinkingConfig()
 	actualModel, thinking := resolveClaudeThinkingMode(req.Model, req.Thinking, thinkingCfg.Suffix)
+	// Capture usage metadata BEFORE req.Model is overwritten below — req.Model
+	// here is still exactly what the client requested.
+	meta := buildReqMeta(r, usage.EndpointMessages, req.Stream, thinking, req.Model)
 	req.Model = actualModel
 	effectiveReq := cloneClaudeRequestForThinking(&req, thinking)
 	thinkingResponseOpts := resolveClaudeThinkingResponseOptions(req.Thinking, thinkingCfg.ClaudeFormat)
@@ -819,16 +854,15 @@ func (h *Handler) handleClaudeMessagesInternal(w http.ResponseWriter, r *http.Re
 	kiroPayload := ClaudeToKiro(&req, thinking)
 
 	// Stream or non-stream
-	apiKeyID := apiKeyIDFromContext(r.Context())
 	if req.Stream {
-		h.handleClaudeStream(w, kiroPayload, req.Model, thinking, thinkingResponseOpts, estimatedInputTokens, cacheProfile, apiKeyID)
+		h.handleClaudeStream(w, kiroPayload, req.Model, thinking, thinkingResponseOpts, estimatedInputTokens, cacheProfile, meta)
 	} else {
-		h.handleClaudeNonStream(w, kiroPayload, req.Model, thinking, thinkingResponseOpts, estimatedInputTokens, cacheProfile, apiKeyID)
+		h.handleClaudeNonStream(w, kiroPayload, req.Model, thinking, thinkingResponseOpts, estimatedInputTokens, cacheProfile, meta)
 	}
 }
 
 // handleClaudeStream Claude 流式响应
-func (h *Handler) handleClaudeStream(w http.ResponseWriter, payload *KiroPayload, model string, thinking bool, thinkingOpts claudeThinkingResponseOptions, estimatedInputTokens int, cacheProfile *promptCacheProfile, apiKeyID string) {
+func (h *Handler) handleClaudeStream(w http.ResponseWriter, payload *KiroPayload, model string, thinking bool, thinkingOpts claudeThinkingResponseOptions, estimatedInputTokens int, cacheProfile *promptCacheProfile, meta *reqMeta) {
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -1207,6 +1241,9 @@ func (h *Handler) handleClaudeStream(w http.ResponseWriter, payload *KiroPayload
 				continue
 			}
 			h.recordFailure()
+			quota := isQuotaErrorMessage(err.Error())
+			errClass := usage.Classify(err, quota)
+			h.usage.Record(meta.failure(failureFields{Model: model, AccountID: account.ID, Status: statusForErrClass(errClass), ErrClass: errClass, Attempts: len(excluded)}))
 			h.sendSSE(w, flusher, "error", map[string]interface{}{
 				"type":  "error",
 				"error": map[string]string{"type": "api_error", "message": err.Error()},
@@ -1220,6 +1257,15 @@ func (h *Handler) handleClaudeStream(w http.ResponseWriter, payload *KiroPayload
 		}
 		closeActiveBlock()
 
+		// Input-source priority mirrors the reassignment below: context-window
+		// percentage (derived) > upstream usage.inputTokens (real) > local
+		// estimate. Captured before inputTokens is overwritten.
+		inSource := usage.InSourceEstimated
+		if realInputTokens > 0 {
+			inSource = usage.InSourceContextPct
+		} else if inputTokens > 0 {
+			inSource = usage.InSourceUpstream
+		}
 		if realInputTokens > 0 {
 			inputTokens = realInputTokens
 		} else if inputTokens <= 0 {
@@ -1235,10 +1281,15 @@ func (h *Handler) handleClaudeStream(w http.ResponseWriter, payload *KiroPayload
 		}
 		outputTokens = estimateClaudeOutputTokens(outputContent, thinkingOutput, toolUses)
 
-		h.recordSuccessForApiKey(apiKeyID, inputTokens, outputTokens, credits)
+		h.recordSuccessForApiKey(meta.APIKeyID, inputTokens, outputTokens, credits)
 		h.pool.RecordSuccess(account.ID)
 		h.pool.UpdateStats(account.ID, inputTokens+outputTokens, credits)
 		h.promptCache.Update(account.ID, cacheProfile)
+		h.usage.Record(meta.success(successFields{
+			Model: model, AccountID: account.ID, InTokens: inputTokens, OutTokens: outputTokens,
+			InSource: inSource, CacheRead: cacheUsage.CacheReadInputTokens, CacheWrite: cacheUsage.CacheCreationInputTokens,
+			Credits: credits, ToolCalls: len(toolUses),
+		}))
 
 		stopReason := "end_turn"
 		if len(toolUses) > 0 {
@@ -1261,11 +1312,15 @@ func (h *Handler) handleClaudeStream(w http.ResponseWriter, payload *KiroPayload
 	}
 
 	if lastErr == nil {
+		h.usage.Record(meta.failure(failureFields{Model: model, Status: 503, ErrClass: usage.ErrClassNoAccounts, Attempts: len(excluded)}))
 		h.sendClaudeError(w, 503, "api_error", "No available accounts")
 		return
 	}
 
 	h.recordFailure()
+	quota := isQuotaErrorMessage(lastErr.Error())
+	errClass := usage.Classify(lastErr, quota)
+	h.usage.Record(meta.failure(failureFields{Model: model, Status: statusForErrClass(errClass), ErrClass: errClass, Attempts: len(excluded)}))
 	h.sendClaudeError(w, 500, "api_error", lastErr.Error())
 }
 
@@ -1343,7 +1398,7 @@ func (h *Handler) recordFailure() {
 }
 
 // handleClaudeNonStream Claude 非流式响应
-func (h *Handler) handleClaudeNonStream(w http.ResponseWriter, payload *KiroPayload, model string, thinking bool, thinkingOpts claudeThinkingResponseOptions, estimatedInputTokens int, cacheProfile *promptCacheProfile, apiKeyID string) {
+func (h *Handler) handleClaudeNonStream(w http.ResponseWriter, payload *KiroPayload, model string, thinking bool, thinkingOpts claudeThinkingResponseOptions, estimatedInputTokens int, cacheProfile *promptCacheProfile, meta *reqMeta) {
 	excluded := make(map[string]bool)
 	var lastErr error
 
@@ -1408,6 +1463,14 @@ func (h *Handler) handleClaudeNonStream(w http.ResponseWriter, payload *KiroPayl
 			rawThinkingContent = ""
 		}
 
+		// Captured before inputTokens is overwritten below; see the matching
+		// comment in handleClaudeStream for the priority rationale.
+		inSource := usage.InSourceEstimated
+		if realInputTokens > 0 {
+			inSource = usage.InSourceContextPct
+		} else if inputTokens > 0 {
+			inSource = usage.InSourceUpstream
+		}
 		if realInputTokens > 0 {
 			inputTokens = realInputTokens
 		} else if inputTokens <= 0 {
@@ -1415,10 +1478,15 @@ func (h *Handler) handleClaudeNonStream(w http.ResponseWriter, payload *KiroPayl
 		}
 		outputTokens = estimateClaudeOutputTokens(finalContent, rawThinkingContent, toolUses)
 
-		h.recordSuccessForApiKey(apiKeyID, inputTokens, outputTokens, credits)
+		h.recordSuccessForApiKey(meta.APIKeyID, inputTokens, outputTokens, credits)
 		h.pool.RecordSuccess(account.ID)
 		h.pool.UpdateStats(account.ID, inputTokens+outputTokens, credits)
 		h.promptCache.Update(account.ID, cacheProfile)
+		h.usage.Record(meta.success(successFields{
+			Model: model, AccountID: account.ID, InTokens: inputTokens, OutTokens: outputTokens,
+			InSource: inSource, CacheRead: cacheUsage.CacheReadInputTokens, CacheWrite: cacheUsage.CacheCreationInputTokens,
+			Credits: credits, ToolCalls: len(toolUses),
+		}))
 
 		responseThinkingContent := rawThinkingContent
 		includeEmptyThinkingBlock := thinking && thinkingOpts.OmitDisplay && rawThinkingContent != ""
@@ -1454,11 +1522,15 @@ func (h *Handler) handleClaudeNonStream(w http.ResponseWriter, payload *KiroPayl
 	}
 
 	if lastErr == nil {
+		h.usage.Record(meta.failure(failureFields{Model: model, Status: 503, ErrClass: usage.ErrClassNoAccounts, Attempts: len(excluded)}))
 		h.sendClaudeError(w, 503, "api_error", "No available accounts")
 		return
 	}
 
 	h.recordFailure()
+	quota := isQuotaErrorMessage(lastErr.Error())
+	errClass := usage.Classify(lastErr, quota)
+	h.usage.Record(meta.failure(failureFields{Model: model, Status: statusForErrClass(errClass), ErrClass: errClass, Attempts: len(excluded)}))
 	h.sendClaudeError(w, 500, "api_error", lastErr.Error())
 }
 
@@ -1500,21 +1572,22 @@ func (h *Handler) handleOpenAIChat(w http.ResponseWriter, r *http.Request) {
 	// 解析模型和 thinking 模式
 	thinkingCfg := config.GetThinkingConfig()
 	actualModel, thinking := ParseModelAndThinking(req.Model, thinkingCfg.Suffix)
+	// Capture usage metadata BEFORE req.Model is overwritten below.
+	meta := buildReqMeta(r, usage.EndpointChat, req.Stream, thinking, req.Model)
 	req.Model = actualModel
 	estimatedInputTokens := estimateOpenAIRequestInputTokens(&req)
 
 	kiroPayload := OpenAIToKiro(&req, thinking)
 
-	apiKeyID := apiKeyIDFromContext(r.Context())
 	if req.Stream {
-		h.handleOpenAIStream(w, kiroPayload, req.Model, thinking, estimatedInputTokens, apiKeyID)
+		h.handleOpenAIStream(w, kiroPayload, req.Model, thinking, estimatedInputTokens, meta)
 	} else {
-		h.handleOpenAINonStream(w, kiroPayload, req.Model, thinking, estimatedInputTokens, apiKeyID)
+		h.handleOpenAINonStream(w, kiroPayload, req.Model, thinking, estimatedInputTokens, meta)
 	}
 }
 
 // handleOpenAIStream OpenAI 流式响应
-func (h *Handler) handleOpenAIStream(w http.ResponseWriter, payload *KiroPayload, model string, thinking bool, estimatedInputTokens int, apiKeyID string) {
+func (h *Handler) handleOpenAIStream(w http.ResponseWriter, payload *KiroPayload, model string, thinking bool, estimatedInputTokens int, meta *reqMeta) {
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -1834,6 +1907,9 @@ func (h *Handler) handleOpenAIStream(w http.ResponseWriter, payload *KiroPayload
 				continue
 			}
 			h.recordFailure()
+			quota := isQuotaErrorMessage(err.Error())
+			errClass := usage.Classify(err, quota)
+			h.usage.Record(meta.failure(failureFields{Model: model, AccountID: account.ID, Status: statusForErrClass(errClass), ErrClass: errClass, Attempts: len(excluded)}))
 			return
 		}
 
@@ -1842,6 +1918,14 @@ func (h *Handler) handleOpenAIStream(w http.ResponseWriter, payload *KiroPayload
 			sendChunk("", 3)
 		}
 
+		// Captured before inputTokens is overwritten below; see the matching
+		// comment in handleClaudeStream for the priority rationale.
+		inSource := usage.InSourceEstimated
+		if realInputTokens > 0 {
+			inSource = usage.InSourceContextPct
+		} else if inputTokens > 0 {
+			inSource = usage.InSourceUpstream
+		}
 		if realInputTokens > 0 {
 			inputTokens = realInputTokens
 		} else if inputTokens <= 0 {
@@ -1861,9 +1945,13 @@ func (h *Handler) handleOpenAIStream(w http.ResponseWriter, payload *KiroPayload
 			outputTokens += estimateApproxTokens(tc.Function.Arguments)
 		}
 
-		h.recordSuccessForApiKey(apiKeyID, inputTokens, outputTokens, credits)
+		h.recordSuccessForApiKey(meta.APIKeyID, inputTokens, outputTokens, credits)
 		h.pool.RecordSuccess(account.ID)
 		h.pool.UpdateStats(account.ID, inputTokens+outputTokens, credits)
+		h.usage.Record(meta.success(successFields{
+			Model: model, AccountID: account.ID, InTokens: inputTokens, OutTokens: outputTokens,
+			InSource: inSource, Credits: credits, ToolCalls: len(toolCalls),
+		}))
 
 		finishReason := "stop"
 		if len(toolCalls) > 0 {
@@ -1894,16 +1982,20 @@ func (h *Handler) handleOpenAIStream(w http.ResponseWriter, payload *KiroPayload
 	}
 
 	if lastErr == nil {
+		h.usage.Record(meta.failure(failureFields{Model: model, Status: 503, ErrClass: usage.ErrClassNoAccounts, Attempts: len(excluded)}))
 		h.sendOpenAIError(w, 503, "server_error", "No available accounts")
 		return
 	}
 
 	h.recordFailure()
+	quota := isQuotaErrorMessage(lastErr.Error())
+	errClass := usage.Classify(lastErr, quota)
+	h.usage.Record(meta.failure(failureFields{Model: model, Status: statusForErrClass(errClass), ErrClass: errClass, Attempts: len(excluded)}))
 	h.sendOpenAIError(w, 500, "server_error", lastErr.Error())
 }
 
 // handleOpenAINonStream OpenAI 非流式响应
-func (h *Handler) handleOpenAINonStream(w http.ResponseWriter, payload *KiroPayload, model string, thinking bool, estimatedInputTokens int, apiKeyID string) {
+func (h *Handler) handleOpenAINonStream(w http.ResponseWriter, payload *KiroPayload, model string, thinking bool, estimatedInputTokens int, meta *reqMeta) {
 	excluded := make(map[string]bool)
 	var lastErr error
 
@@ -1957,6 +2049,14 @@ func (h *Handler) handleOpenAINonStream(w http.ResponseWriter, payload *KiroPayl
 			reasoningContent = ""
 		}
 
+		// Captured before inputTokens is overwritten below; see the matching
+		// comment in handleClaudeStream for the priority rationale.
+		inSource := usage.InSourceEstimated
+		if realInputTokens > 0 {
+			inSource = usage.InSourceContextPct
+		} else if inputTokens > 0 {
+			inSource = usage.InSourceUpstream
+		}
 		if realInputTokens > 0 {
 			inputTokens = realInputTokens
 		} else if inputTokens <= 0 {
@@ -1964,9 +2064,13 @@ func (h *Handler) handleOpenAINonStream(w http.ResponseWriter, payload *KiroPayl
 		}
 		outputTokens = estimateOpenAIOutputTokens(finalContent, reasoningContent, toolUses)
 
-		h.recordSuccessForApiKey(apiKeyID, inputTokens, outputTokens, credits)
+		h.recordSuccessForApiKey(meta.APIKeyID, inputTokens, outputTokens, credits)
 		h.pool.RecordSuccess(account.ID)
 		h.pool.UpdateStats(account.ID, inputTokens+outputTokens, credits)
+		h.usage.Record(meta.success(successFields{
+			Model: model, AccountID: account.ID, InTokens: inputTokens, OutTokens: outputTokens,
+			InSource: inSource, Credits: credits, ToolCalls: len(toolUses),
+		}))
 
 		thinkingFormat := config.GetThinkingConfig().OpenAIFormat
 		resp := KiroToOpenAIResponseWithReasoning(finalContent, reasoningContent, toolUses, inputTokens, outputTokens, model, thinkingFormat)
@@ -1976,11 +2080,15 @@ func (h *Handler) handleOpenAINonStream(w http.ResponseWriter, payload *KiroPayl
 	}
 
 	if lastErr == nil {
+		h.usage.Record(meta.failure(failureFields{Model: model, Status: 503, ErrClass: usage.ErrClassNoAccounts, Attempts: len(excluded)}))
 		h.sendOpenAIError(w, 503, "server_error", "No available accounts")
 		return
 	}
 
 	h.recordFailure()
+	quota := isQuotaErrorMessage(lastErr.Error())
+	errClass := usage.Classify(lastErr, quota)
+	h.usage.Record(meta.failure(failureFields{Model: model, Status: statusForErrClass(errClass), ErrClass: errClass, Attempts: len(excluded)}))
 	h.sendOpenAIError(w, 500, "server_error", lastErr.Error())
 }
 
@@ -2932,8 +3040,8 @@ func (h *Handler) apiImportCredentials(w http.ResponseWriter, r *http.Request) {
 
 	// 创建账号
 	account := config.Account{
-		ID:         auth.GenerateAccountID(),
-		Email:      email,
+		ID:           auth.GenerateAccountID(),
+		Email:        email,
 		AccessToken:  accessToken,
 		RefreshToken: req.RefreshToken,
 		ClientID:     req.ClientID,

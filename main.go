@@ -14,6 +14,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"kiro-go/config"
 	"kiro-go/logger"
@@ -22,9 +23,16 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 )
+
+// shutdownTimeout bounds how long graceful shutdown waits for in-flight
+// requests to drain (via http.Server.Shutdown) and for buffered usage
+// records to flush (via Handler.Close) before giving up.
+const shutdownTimeout = 10 * time.Second
 
 func main() {
 	// 配置文件路径，支持环境变量覆盖
@@ -75,7 +83,36 @@ func main() {
 		IdleTimeout:       120 * time.Second,
 	}
 
-	if err := srv.ListenAndServe(); err != nil {
-		logger.Fatalf("Server failed: %v", err)
+	serverErr := make(chan error, 1)
+	go func() {
+		serverErr <- srv.ListenAndServe()
+	}()
+
+	// Graceful shutdown: on SIGINT/SIGTERM (e.g. `docker stop`, Ctrl+C), stop
+	// accepting new connections, let in-flight requests finish, then flush
+	// buffered usage records and stop background goroutines before exiting.
+	// Without this, a mid-request SIGTERM would drop up to one flush
+	// interval's worth of usage records and never persist anything at all
+	// under a fast `restart: unless-stopped` cycle.
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+
+	select {
+	case err := <-serverErr:
+		if err != nil && err != http.ErrServerClosed {
+			logger.Fatalf("Server failed: %v", err)
+		}
+	case sig := <-stop:
+		logger.Infof("Received %s, shutting down gracefully (up to %s)...", sig, shutdownTimeout)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			logger.Warnf("Server shutdown error: %v", err)
+		}
+		if err := handler.Close(shutdownCtx); err != nil {
+			logger.Warnf("Handler close error: %v", err)
+		}
+		logger.Infof("Shutdown complete")
 	}
 }

@@ -8,7 +8,7 @@
 
 ## Overview
 - **Priority:** P1 (blocks everything)
-- **Status:** pending
+- **Status:** completed (see reports/phase-01-implementation-report.md)
 - **Effort:** ~4h
 - Define the per-request `Record`, a non-blocking `Recorder`, and an append-only JSONL store.
   Wire it into all 6 completion sites + the failure sites. Add graceful shutdown so buffered
@@ -187,18 +187,18 @@ query in O(buckets) with no file scan.
 11. `go build ./...` then `go test ./...` — existing tests must be untouched.
 
 ## Todo List
-- [ ] `usage/record.go`
-- [ ] `usage/jsonl.go` + day roll + byte cap
-- [ ] `usage/recorder.go` non-blocking + drain-on-close
-- [ ] `usage/errclass.go`
-- [ ] `config` usage settings + defaults
-- [ ] `proxy/usage_meta.go` incl. client-label normalization
-- [ ] `Handler.usage` field + `NewHandler` construction + `Handler.Close`
-- [ ] Thread `reqMeta` through 6 sub-handler signatures
-- [ ] Record at 6 success sites
-- [ ] Record at all failure sites (incl. the 503 "no accounts" paths)
-- [ ] `main.go` SIGINT/SIGTERM → `srv.Shutdown` → `handler.Close`
-- [ ] `go build ./...` + `go test ./...` green
+- [x] `usage/record.go`
+- [x] `usage/jsonl.go` + day roll + byte cap
+- [x] `usage/recorder.go` non-blocking + drain-on-close
+- [x] `usage/errclass.go`
+- [x] `config` usage settings + defaults
+- [x] `proxy/usage_meta.go` incl. client-label normalization
+- [x] `Handler.usage` field + `NewHandler` construction + `Handler.Close`
+- [x] Thread `reqMeta` through 6 sub-handler signatures
+- [x] Record at 6 success sites
+- [x] Record at all failure sites (incl. the 503 "no accounts" paths)
+- [x] `main.go` SIGINT/SIGTERM → `srv.Shutdown` → `handler.Close`
+- [x] `go build ./...` + `go test ./...` green (see report: failure set identical to unmodified tree)
 
 ## Success Criteria
 - Test: a fake completion produces exactly 1 JSONL line with the expected field values.
