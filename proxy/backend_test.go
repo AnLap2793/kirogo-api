@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"strings"
 	"testing"
 
 	"kiro-go/config"
@@ -21,16 +20,15 @@ func TestResolveBackendKiro(t *testing.T) {
 	}
 }
 
-func TestResolveBackendCodexNotYetRegistered(t *testing.T) {
-	// Codex is a valid backend but not wired until Phase 04; resolve must fail
-	// loudly rather than silently routing to Kiro.
+func TestResolveBackendCodex(t *testing.T) {
+	// Codex resolves to the Codex backend (registered in Phase 04).
 	acc := &config.Account{ID: "c", Backend: config.BackendCodex}
-	_, err := ResolveBackend(acc)
-	if err == nil {
-		t.Fatal("codex backend should not resolve before phase 04")
+	b, err := ResolveBackend(acc)
+	if err != nil {
+		t.Fatalf("codex backend should resolve: %v", err)
 	}
-	if !strings.Contains(err.Error(), "codex") {
-		t.Errorf("error should mention codex, got: %v", err)
+	if b.Kind() != KindCodex {
+		t.Errorf("got kind %q, want %q", b.Kind(), KindCodex)
 	}
 }
 

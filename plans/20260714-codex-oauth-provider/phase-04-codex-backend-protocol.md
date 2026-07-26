@@ -11,14 +11,19 @@
 - Gọi Responses API nội bộ ChatGPT và chuyển SSE thành callback trung lập.
 
 ## Tiến độ
-- [x] `proxy/codex_sse.go` — SSE state machine: text/reasoning/tool deltas, output_item.done,
-  usage, terminal completed/incomplete(terminal-không-success, giữ details+usage)/failed/error,
-  early-EOF=lỗi, reconstruct text từ items, event ≤50MiB, capture signed reasoning qua onOutputItem.
-  10/10 test pass gồm redaction lỗi + >64KiB.
-- [ ] `proxy/codex_payload.go` — build Responses payload từ 3 source format (Claude/Chat/Responses).
-- [ ] `proxy/codex_backend.go` — HTTP call + pinned headers + SSE→KiroStreamCallback bridge,
-  ListModels(catalog tĩnh), Refresh(adapter auth/codex→TokenResult), register backend+catalog.
-- [ ] Handler wiring: populate typed request + Source trên BackendRequest, route Codex account.
+- [x] `proxy/codex_sse.go` — SSE state machine. 10/10 test pass (incl. incomplete-not-success, redaction, >64KiB).
+- [x] `proxy/codex_payload.go` — build Responses payload từ `[]OpenAIMessage`: instructions(system→developer),
+  input items(message/function_call/function_call_output), tools(Responses shape), include encrypted reasoning,
+  parallel_tool_calls khi có tools, reasoning.effort khi thinking.
+- [x] `proxy/codex_claude_convert.go` — Claude request → `[]OpenAIMessage` (text/tool_use/tool_result; images TODO).
+- [x] `proxy/codex_backend.go` — HTTP call + pinned headers, SSE→callback bridge (`codex_sink.go`),
+  ensure-valid-token on-demand refresh + persist, ListModels(catalog tĩnh `codex_catalog.go`),
+  Refresh(adapter auth/codex→TokenResult), 401/403→auth, 429→rate/quota. `RegisterCodexBackend`.
+- [x] ResolveBackend → codexBackendSingleton. Backend e2e test qua fake upstream: text stream, tool call,
+  incomplete-not-success, auth error redaction, list models — all pass. Differential: 0 new proxy failure.
+- [ ] **Handler wiring** (còn lại): 3 endpoint resolve model→backend, chọn account cùng backend
+  (`GetNextForBackendModelExcluding`), populate typed request + Source trên BackendRequest,
+  gọi `RegisterCodexBackend` lúc startup. Đây là bước tích hợp hot-path cuối của phase 04.
 
 ## Requirements
 - URL mặc định `https://chatgpt.com/backend-api/codex/responses`.

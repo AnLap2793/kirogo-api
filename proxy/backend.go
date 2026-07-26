@@ -108,7 +108,7 @@ func ResolveBackend(account *config.Account) (Backend, error) {
 	case config.BackendKiro:
 		return kiroBackendSingleton, nil
 	case config.BackendCodex:
-		return nil, fmt.Errorf("codex backend not registered yet (added in phase 04)")
+		return codexBackendSingleton, nil
 	default:
 		// EffectiveBackend never returns an unknown value for a validated
 		// account, but guard anyway so cold-start config drift fails closed.
