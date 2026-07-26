@@ -6,8 +6,19 @@
 
 ## Overview
 - **Priority:** critical
-- **Status:** pending
+- **Status:** 🔄 tests+docs done; `-race` (no local gcc) + real-verify (needs user) deferred.
 - Chứng minh Kiro không regression và Codex hoạt động qua ba protocol client.
+
+## Tiến độ
+- [x] Unit/integration matrix: ~78 test mới (config/backend, pool backend-filter, model ownership,
+  auth/codex oauth+sessions, codex SSE, codex backend e2e, admin codex auth, reasoning replay). All green.
+- [x] `go build ./...` xanh. `go test ./...`: mọi package xanh trừ proxy có **7 pre-existing fail**
+  (Kiro translator image + network/env tests) — verified qua worktree HEAD; **0 new failure** từ Codex.
+- [x] Differential gate mỗi commit: 0 regression Kiro.
+- [x] README: Codex login (headless), model prefix, multi-turn session-key limits, rollback, ToS disclaimer.
+- [ ] `go test -race ./...` — máy local thiếu gcc/cgo; chạy trong CI.
+- [ ] Real OAuth/backend verify — cần user + account thử nghiệm (như Phase 00): login, model list,
+  1 stream, 1 non-stream, 1 tool call, 1 multi-turn reasoning. Không bật mặc định trước khi verify.
 
 ## Test Matrix
 | Nhóm | Case bắt buộc |

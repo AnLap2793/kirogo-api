@@ -75,12 +75,12 @@ type Backend interface {
 |---|---|---|---|
 | 00 | [Protocol feasibility spike](phase-00-protocol-feasibility-spike.md) | ✅ GO | - |
 | 01 | [Contracts và config](phase-01-backend-contracts-and-config.md) | ✅ done | 00 (GO) |
-| 02 | [Cô lập Kiro và routing](phase-02-kiro-isolation-and-routing.md) | in_progress | 01 |
-| 03 | [Codex OAuth](phase-03-codex-oauth.md) | pending | 01 |
-| 04 | [Codex protocol/backend](phase-04-codex-backend-protocol.md) | pending | 02, 03 |
-| 05 | [Reasoning replay](phase-05-reasoning-replay.md) | pending | 04 |
-| 06 | [Admin UI](phase-06-admin-ui.md) | pending | 03, 04 |
-| 07 | [Test, verify, docs](phase-07-testing-and-docs.md) | pending | 05, 06 |
+| 02 | [Cô lập Kiro và routing](phase-02-kiro-isolation-and-routing.md) | ✅ done | 01 |
+| 03 | [Codex OAuth](phase-03-codex-oauth.md) | ✅ done | 01 |
+| 04 | [Codex protocol/backend](phase-04-codex-backend-protocol.md) | ✅ done | 02, 03 |
+| 05 | [Reasoning replay](phase-05-reasoning-replay.md) | ✅ done | 04 |
+| 06 | [Admin UI](phase-06-admin-ui.md) | ✅ done | 03, 04 |
+| 07 | [Test, verify, docs](phase-07-testing-and-docs.md) | 🔄 tests+docs done; race+real-verify deferred | 05, 06 |
 
 ## Success Criteria
 - Phase 00 kết luận GO bằng OAuth, direct Responses, refresh rotation và signed reasoning
