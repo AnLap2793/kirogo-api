@@ -14,6 +14,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"kiro-go/config"
 	"kiro-go/logger"
@@ -22,9 +23,24 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 )
+
+// shutdownTimeout bounds how long http.Server.Shutdown waits for in-flight
+// requests (including long-lived SSE streams) to drain before giving up.
+const shutdownTimeout = 10 * time.Second
+
+// handlerCloseTimeout bounds Handler.Close (flushing buffered usage records
+// and stopping background goroutines) separately from shutdownTimeout. It
+// must NOT share a context/budget with srv.Shutdown: an in-flight SSE stream
+// can consume the entire shutdownTimeout on its own, and if Close then
+// inherited an already-expired context it would return immediately without
+// waiting for the drain, silently dropping buffered records (the exact
+// failure graceful shutdown exists to prevent).
+const handlerCloseTimeout = 5 * time.Second
 
 func main() {
 	// 配置文件路径，支持环境变量覆盖
@@ -75,7 +91,53 @@ func main() {
 		IdleTimeout:       120 * time.Second,
 	}
 
-	if err := srv.ListenAndServe(); err != nil {
-		logger.Fatalf("Server failed: %v", err)
+	serverErr := make(chan error, 1)
+	go func() {
+		serverErr <- srv.ListenAndServe()
+	}()
+
+	// Graceful shutdown: on SIGINT/SIGTERM (e.g. `docker stop`, Ctrl+C), stop
+	// accepting new connections, let in-flight requests finish, then flush
+	// buffered usage records and stop background goroutines before exiting.
+	// Without this, a mid-request SIGTERM would drop up to one flush
+	// interval's worth of usage records and never persist anything at all
+	// under a fast `restart: unless-stopped` cycle.
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+
+	select {
+	case err := <-serverErr:
+		if err != nil && err != http.ErrServerClosed {
+			logger.Fatalf("Server failed: %v", err)
+		}
+	case sig := <-stop:
+		logger.Infof("Received %s, shutting down gracefully (up to %s)...", sig, shutdownTimeout)
+
+		// A second SIGINT/SIGTERM while shutdown is in progress forces an
+		// immediate exit, so an operator is never stuck waiting out the full
+		// drain window (or longer, if shutdown itself hangs) to terminate.
+		go func() {
+			sig2 := <-stop
+			logger.Warnf("Received second %s during shutdown, forcing exit", sig2)
+			os.Exit(1)
+		}()
+
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			logger.Warnf("Server shutdown error: %v", err)
+		}
+
+		// handler.Close gets its own fresh timeout, created only after
+		// srv.Shutdown returns. A long-lived SSE stream can consume the
+		// entire shutdownTimeout on its own; reusing shutdownCtx here would
+		// hand Close an already-expired context, making it return instantly
+		// without waiting for the buffered usage-record drain.
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), handlerCloseTimeout)
+		defer closeCancel()
+		if err := handler.Close(closeCtx); err != nil {
+			logger.Warnf("Handler close error: %v", err)
+		}
+		logger.Infof("Shutdown complete")
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"kiro-go/config"
+	"kiro-go/usage"
 	"net/http"
 	"strings"
 	"time"
@@ -107,25 +108,28 @@ func (h *Handler) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) 
 	actualModel, thinking := ParseModelAndThinking(req.Model, thinkingCfg.Suffix)
 	openaiReq.Model = actualModel
 
+	// req.Model is not overwritten for the Responses API (unlike /v1/messages
+	// and /v1/chat/completions), so it remains the client-requested model here.
+	meta := buildReqMeta(r, usage.EndpointResponses, req.Stream, thinking, req.Model)
+
 	estimatedInputTokens := estimateOpenAIRequestInputTokens(openaiReq)
 	kiroPayload := OpenAIToKiro(openaiReq, thinking)
 
-	apiKeyID := apiKeyIDFromContext(r.Context())
 	respID := generateResponseID()
 
 	if req.Stream {
 		h.handleResponsesStream(w, kiroPayload, actualModel, thinking, estimatedInputTokens,
-			apiKeyID, respID, &req, storedInputCopy, storeResponse)
+			meta, respID, &req, storedInputCopy, storeResponse)
 		return
 	}
 
 	h.handleResponsesNonStream(w, kiroPayload, actualModel, thinking, estimatedInputTokens,
-		apiKeyID, respID, &req, storedInputCopy, storeResponse)
+		meta, respID, &req, storedInputCopy, storeResponse)
 }
 
 func (h *Handler) handleResponsesNonStream(
 	w http.ResponseWriter, payload *KiroPayload, model string, thinking bool,
-	estimatedInputTokens int, apiKeyID, respID string,
+	estimatedInputTokens int, meta *reqMeta, respID string,
 	req *ResponsesRequest, storedInput json.RawMessage, storeResponse bool,
 ) {
 	excluded := make(map[string]bool)
@@ -178,6 +182,14 @@ func (h *Handler) handleResponsesNonStream(
 			reasoningContent = ""
 		}
 
+		// Captured before inputTokens is overwritten below; see the matching
+		// comment in handleClaudeStream for the priority rationale.
+		inSource := usage.InSourceEstimated
+		if realInputTokens > 0 {
+			inSource = usage.InSourceContextPct
+		} else if inputTokens > 0 {
+			inSource = usage.InSourceUpstream
+		}
 		if realInputTokens > 0 {
 			inputTokens = realInputTokens
 		} else if inputTokens <= 0 {
@@ -185,9 +197,13 @@ func (h *Handler) handleResponsesNonStream(
 		}
 		outputTokens = estimateOpenAIOutputTokens(finalContent, reasoningContent, toolUses)
 
-		h.recordSuccessForApiKey(apiKeyID, inputTokens, outputTokens, credits)
+		h.recordSuccessForApiKey(meta.APIKeyID, inputTokens, outputTokens, credits)
 		h.pool.RecordSuccess(account.ID)
 		h.pool.UpdateStats(account.ID, inputTokens+outputTokens, credits)
+		h.usage.Record(meta.success(successFields{
+			Model: model, AccountID: account.ID, InTokens: inputTokens, OutTokens: outputTokens,
+			InSource: inSource, Credits: credits, ToolCalls: len(toolUses), Attempts: attempt + 1,
+		}))
 
 		respObj := buildResponsesObject(respID, model, finalContent, toolUses, inputTokens, outputTokens, req)
 		respObj.StoredInput = storedInput
@@ -205,10 +221,14 @@ func (h *Handler) handleResponsesNonStream(
 	}
 
 	if lastErr == nil {
+		h.usage.Record(meta.failure(failureFields{Model: model, Status: 503, ErrClass: usage.ErrClassNoAccounts, Attempts: len(excluded)}))
 		h.sendOpenAIError(w, 503, "server_error", "No available accounts")
 		return
 	}
 	h.recordFailure()
+	quota := isQuotaErrorMessage(lastErr.Error())
+	errClass := usage.Classify(lastErr, quota)
+	h.usage.Record(meta.failure(failureFields{Model: model, Status: statusForErrClass(errClass), ErrClass: errClass, Attempts: len(excluded)}))
 	h.sendOpenAIError(w, 500, "server_error", lastErr.Error())
 }
 
@@ -271,7 +291,7 @@ func buildResponsesObject(
 
 func (h *Handler) handleResponsesStream(
 	w http.ResponseWriter, payload *KiroPayload, model string, thinking bool,
-	estimatedInputTokens int, apiKeyID, respID string,
+	estimatedInputTokens int, meta *reqMeta, respID string,
 	req *ResponsesRequest, storedInput json.RawMessage, storeResponse bool,
 ) {
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
@@ -487,6 +507,9 @@ func (h *Handler) handleResponsesStream(
 				},
 			})
 			h.recordFailure()
+			quota := isQuotaErrorMessage(err.Error())
+			errClass := usage.Classify(err, quota)
+			h.usage.Record(meta.failure(failureFields{Model: model, AccountID: account.ID, Status: statusForErrClass(errClass), ErrClass: errClass, Attempts: len(excluded)}))
 			return
 		}
 
@@ -494,6 +517,15 @@ func (h *Handler) handleResponsesStream(
 		reasoning := reasoningText.String()
 		if !thinking {
 			reasoning = ""
+		}
+
+		// Captured before inputTokens is overwritten below; see the matching
+		// comment in handleClaudeStream for the priority rationale.
+		inSource := usage.InSourceEstimated
+		if realInputTokens > 0 {
+			inSource = usage.InSourceContextPct
+		} else if inputTokens > 0 {
+			inSource = usage.InSourceUpstream
 		}
 
 		if messageStarted {
@@ -530,9 +562,13 @@ func (h *Handler) handleResponsesStream(
 		}
 		outputTokens = estimateOpenAIOutputTokens(finalContent, reasoning, toolUses)
 
-		h.recordSuccessForApiKey(apiKeyID, inputTokens, outputTokens, credits)
+		h.recordSuccessForApiKey(meta.APIKeyID, inputTokens, outputTokens, credits)
 		h.pool.RecordSuccess(account.ID)
 		h.pool.UpdateStats(account.ID, inputTokens+outputTokens, credits)
+		h.usage.Record(meta.success(successFields{
+			Model: model, AccountID: account.ID, InTokens: inputTokens, OutTokens: outputTokens,
+			InSource: inSource, Credits: credits, ToolCalls: len(toolUses), Attempts: attempt + 1,
+		}))
 
 		respObj := buildResponsesObject(respID, model, finalContent, toolUses, inputTokens, outputTokens, req)
 		respObj.CreatedAt = createdAt
@@ -555,6 +591,7 @@ func (h *Handler) handleResponsesStream(
 	}
 
 	if lastErr == nil {
+		h.usage.Record(meta.failure(failureFields{Model: model, Status: 503, ErrClass: usage.ErrClassNoAccounts, Attempts: len(excluded)}))
 		send("response.failed", map[string]interface{}{
 			"type": "response.failed",
 			"response": map[string]interface{}{
@@ -569,6 +606,9 @@ func (h *Handler) handleResponsesStream(
 		return
 	}
 	h.recordFailure()
+	quota := isQuotaErrorMessage(lastErr.Error())
+	errClass := usage.Classify(lastErr, quota)
+	h.usage.Record(meta.failure(failureFields{Model: model, Status: statusForErrClass(errClass), ErrClass: errClass, Attempts: len(excluded)}))
 	send("response.failed", map[string]interface{}{
 		"type": "response.failed",
 		"response": map[string]interface{}{

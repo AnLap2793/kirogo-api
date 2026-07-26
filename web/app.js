@@ -11,8 +11,9 @@
     localStorage.removeItem('admin_login_time');
   }
   let password = sessionStorage.getItem('admin_password') || localStorage.getItem('admin_password') || '';
+  const LOCALES = ['zh', 'en', 'vi'];
   let currentLang = localStorage.getItem('kiro_lang') || 'zh';
-  const dict = { en: null, zh: null };
+  const dict = { en: null, zh: null, vi: null };
   let accountsData = [];
   const selectedAccounts = new Set();
   let filterKeyword = '';
@@ -129,16 +130,19 @@
     renderVersionBadge();
     renderAccounts();
     renderPromptRules();
+    window.UsageDashboard && window.UsageDashboard.rerender();
   }
   function updateLangButtons() {
     qsa('.lang-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.lang === currentLang));
     qsa('.lang-toggle').forEach(btn => {
       const label = btn.querySelector('.lang-toggle-label');
-      if (label) label.textContent = currentLang === 'zh' ? t('lang.zh') : t('lang.en');
+      if (label) label.textContent = t('lang.' + currentLang);
     });
   }
   function toggleLang() {
-    setLang(currentLang === 'zh' ? 'en' : 'zh');
+    const idx = LOCALES.indexOf(currentLang);
+    const next = LOCALES[(idx + 1) % LOCALES.length];
+    setLang(next);
   }
 
   // Custom select
@@ -665,6 +669,7 @@
     renderEndpointCode('openaiResponsesEndpoint', baseUrl + '/v1/responses');
     renderEndpointCode('modelsEndpoint', baseUrl + '/v1/models');
     renderEndpointCode('statsEndpoint', baseUrl + '/v1/stats');
+    window.UsageDashboard && window.UsageDashboard.checkEnabled();
     setTimeout(checkUpdate, 2000);
   }
   async function loadStats() {
@@ -2623,7 +2628,20 @@
     qsa('.tab').forEach(el => el.classList.toggle('active', el.dataset.tab === tab));
     qsa('.tab-content').forEach(c => c.classList.add('hidden'));
     $('tab' + tab.charAt(0).toUpperCase() + tab.slice(1)).classList.remove('hidden');
+    if (tab === 'usage') {
+      window.UsageDashboard && window.UsageDashboard.onShow();
+    } else if (window.UsageDashboard) {
+      window.UsageDashboard.destroy();
+    }
   }
+
+  // Bridge: lets standalone modules (usage-dashboard.js) reuse existing
+  // helpers instead of duplicating them. `lang` is a getter so callers
+  // always see the live value, not a snapshot taken at bridge-creation time.
+  window.KiroAdmin = {
+    api, t, toast, escapeHtml, escapeAttr, formatNum,
+    get lang() { return currentLang; }
+  };
 
   // Event wiring
   function bindLoginEvents() {

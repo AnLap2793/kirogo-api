@@ -1264,6 +1264,320 @@ img.brand-icon {
   }
 }
 
+/* Usage tab: time-range picker + stat-tile extras (deltas, "est." badge) */
+.range-picker {
+  display: inline-flex;
+  align-items: stretch;
+  height: 2rem;
+}
+.range-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 0.75rem;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+  font-weight: 600;
+  border-radius: 0;
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+.range-btn:first-child {
+  border-top-left-radius: var(--radius-md);
+  border-bottom-left-radius: var(--radius-md);
+}
+.range-btn:last-child {
+  border-top-right-radius: var(--radius-md);
+  border-bottom-right-radius: var(--radius-md);
+}
+.range-btn + .range-btn {
+  margin-left: -1px;
+}
+.range-btn:hover {
+  z-index: 1;
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+.range-btn.active {
+  z-index: 2;
+  background: var(--foreground);
+  color: var(--background);
+  border-color: var(--foreground);
+}
+.usage-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+  min-height: 1.25rem;
+}
+.stat-delta {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  font-feature-settings: "tnum";
+}
+.stat-delta-up {
+  color: var(--success);
+}
+.stat-delta-down {
+  color: var(--destructive);
+}
+.stat-badge-est {
+  font-size: 0.5625rem;
+  padding: 0.0625rem 0.375rem;
+  margin-inline-start: 0.375rem;
+  vertical-align: middle;
+}
+#usageCard.is-loading .stats-grid {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+/* Usage tab (phase 05): chart / breakdown / request-log panels */
+.usage-chart-card,
+.usage-breakdown-card,
+.usage-log-card {
+  margin-top: 1rem;
+}
+.usage-chart-card.is-loading > :not(.card-header),
+.usage-breakdown-card.is-loading > :not(.card-header),
+.usage-log-card.is-loading > :not(.card-header) {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+/* Chart: SVG colors always come from the panel's existing custom
+   properties (never hardcoded hex) so dark mode "just works". */
+.usage-chart-wrap {
+  overflow-x: auto;
+  margin: 0.5rem 0;
+}
+.usage-chart-svg {
+  width: 100%;
+  min-width: 480px;
+  height: auto;
+  display: block;
+}
+.usage-chart-grid {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+.usage-chart-axis-text {
+  fill: var(--muted-foreground);
+  font-size: 9px;
+  font-family: var(--font-sans);
+}
+.usage-chart-series {
+  stroke-width: 1.75;
+}
+.usage-chart-series-requests {
+  stroke: var(--primary);
+}
+.usage-chart-series-errors {
+  stroke: var(--destructive);
+}
+.usage-chart-series-in {
+  stroke: var(--info);
+}
+.usage-chart-series-out {
+  stroke: var(--success);
+}
+.usage-chart-area {
+  stroke: none;
+  opacity: 0.14;
+}
+.usage-chart-area-requests {
+  fill: var(--primary);
+}
+.usage-chart-area-errors {
+  fill: var(--destructive);
+}
+.usage-chart-area-in {
+  fill: var(--info);
+}
+.usage-chart-area-out {
+  fill: var(--success);
+}
+.usage-chart-hit {
+  fill: transparent;
+  cursor: pointer;
+}
+.usage-chart-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+  margin-bottom: 0.25rem;
+  min-height: 1.25rem;
+}
+.usage-chart-legend {
+  display: flex;
+  gap: 1rem;
+  flex-wrap: wrap;
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+  margin-top: 0.5rem;
+}
+.usage-chart-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+.usage-chart-legend-swatch {
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 2px;
+  display: inline-block;
+}
+.usage-chart-legend-requests {
+  background: var(--primary);
+}
+.usage-chart-legend-errors {
+  background: var(--destructive);
+}
+.usage-chart-legend-in {
+  background: var(--info);
+}
+.usage-chart-legend-out {
+  background: var(--success);
+}
+
+/* Breakdown: dim tabs reuse .range-picker/.range-btn (see usage.tile's
+   time-range picker) instead of a second segmented-control implementation. */
+.usage-dim-tabs {
+  height: auto;
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+}
+.usage-breakdown-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+}
+.usage-breakdown-row {
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.usage-breakdown-row.is-other {
+  opacity: 0.65;
+  border-style: dashed;
+}
+.usage-breakdown-row-top {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.375rem;
+}
+.usage-breakdown-row-label {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 24rem;
+}
+.usage-breakdown-row .usage-fill {
+  background: var(--primary);
+}
+.usage-breakdown-row-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 0.375rem;
+  font-size: 0.6875rem;
+  color: var(--muted-foreground);
+}
+.usage-breakdown-stat-label {
+  margin-right: 0.25rem;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+.usage-breakdown-stat-value {
+  color: var(--foreground);
+  font-weight: 600;
+  font-feature-settings: "tnum";
+}
+
+/* Request log */
+.usage-log-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin-bottom: 0.75rem;
+}
+.usage-log-filters select,
+.usage-log-filters input {
+  width: auto;
+  min-width: 7rem;
+  height: 2rem;
+  font-size: 0.8125rem;
+  padding: 0.25rem 0.5rem;
+}
+.usage-log-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.usage-log-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+  white-space: nowrap;
+}
+.usage-log-table th,
+.usage-log-table td {
+  padding: 0.5rem 0.625rem;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+}
+.usage-log-table th {
+  color: var(--muted-foreground);
+  font-weight: 600;
+  font-size: 0.6875rem;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  background: var(--muted);
+}
+.usage-log-table tbody tr:last-child td {
+  border-bottom: none;
+}
+.usage-log-arrow {
+  font-size: 0.625rem;
+  color: var(--muted-foreground);
+  margin: 0 0.125rem;
+}
+.usage-log-est {
+  margin-left: 0.25rem;
+}
+.usage-log-deleted {
+  color: var(--destructive);
+  font-style: italic;
+}
+.usage-log-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+}
+@media (max-width: 640px) {
+  .usage-log-col-optional {
+    display: none;
+  }
+}
+
 /* Login screen */
 .login-wrapper {
   min-height: 100dvh;

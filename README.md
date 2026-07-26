@@ -16,7 +16,9 @@ If this project helps you, a Star would mean a lot.
 - Multi-account pool with round-robin load balancing
 - Auto token refresh, SSE streaming, Web admin panel
 - Multiple auth: AWS Builder ID, IAM Identity Center (Enterprise SSO), SSO Token, local cache, credentials JSON
-- Usage tracking, account import/export, i18n (CN / EN)
+- Usage tracking, account import/export, i18n (CN / EN / VI)
+- Usage analytics dashboard: per-request metrics (models, clients, API keys, accounts, latency,
+  errors), time-series charts, breakdowns, and a filterable request log
 - Support configuring outbound proxy (SOCKS5 / HTTP)
 
 ## Quick Start
@@ -99,6 +101,18 @@ curl http://localhost:8080/v1/chat/completions \
 ## Thinking Mode
 
 Append a suffix (default `-thinking`) to the model name, e.g. `claude-sonnet-4.5-thinking`. Claude-compatible requests that include a top-level `thinking` config such as `{"type":"enabled","budget_tokens":2048}` or `{"type":"adaptive"}` also enable thinking mode automatically. Configure output format in the admin panel under Settings - Thinking Mode.
+
+## Usage Analytics Dashboard
+
+The admin panel's **Usage** tab shows per-request metrics: request volume, latency, errors, and
+breakdowns by model / account / API key / client, plus a filterable recent-request log. Data is
+metadata only — prompt/response content is never stored. Metrics live under `data/usage/` (raw
+JSONL, 7-day default retention, 64 MiB/day cap) with rollups kept for 7d hourly / 90d daily.
+
+Note: output tokens (and Claude cache tokens) shown in the dashboard are always local estimates,
+not real upstream values — see [`docs/usage-analytics.md`](docs/usage-analytics.md) for the full
+token-honesty breakdown, retention config keys, disk-size estimate, and how to disable/wipe the
+feature.
 
 ## Outbound Proxy
 

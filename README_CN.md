@@ -16,7 +16,8 @@
 - 多账号池轮询负载均衡
 - 自动 Token 刷新、SSE 流式输出、Web 管理面板
 - 多种认证方式：AWS Builder ID、IAM Identity Center (企业 SSO)、SSO Token、本地缓存、凭证 JSON
-- 用量追踪、账号导入导出、中英双语
+- 用量追踪、账号导入导出、多语言 (中/英/越)
+- 用量分析仪表盘：按模型 / 客户端 / API Key / 账号统计的请求明细、时间序列图表、维度拆解、可筛选的请求日志
 - 支持设置出站代理（SOCKS5 / HTTP）
 
 ## 快速开始
@@ -99,6 +100,17 @@ curl http://localhost:8080/v1/chat/completions \
 ## 思考模式
 
 在模型名后加后缀（默认 `-thinking`）即可启用，例如 `claude-sonnet-4.5-thinking`。Claude 兼容请求如果带有顶层 `thinking` 配置，例如 `{"type":"enabled","budget_tokens":2048}` 或 `{"type":"adaptive"}`，也会自动启用 thinking 模式。输出格式可在管理面板「设置 - Thinking 模式」中配置。
+
+## 用量分析仪表盘
+
+管理面板的「用量」标签页展示每次请求的指标：请求量、耗时、错误，以及按模型 / 账号 / API Key /
+客户端的拆解统计，还有可筛选的最近请求日志。数据仅为元数据 —— 从不存储 prompt / 响应正文内容。
+数据保存在 `data/usage/`（原始 JSONL，默认保留 7 天，单日文件上限 64 MiB），聚合数据保留策略为
+小时级 7 天 / 天级 90 天。
+
+注意：仪表盘中的输出 token（以及 Claude 的缓存 token）始终为本地估算值，并非上游真实数值 ——
+完整的 token 说明、保留策略配置项、磁盘占用估算、以及如何关闭 / 清空该功能，请见
+[`docs/usage-analytics.md`](docs/usage-analytics.md)（英文）。
 
 ## 出站代理
 

@@ -185,9 +185,9 @@ type Config struct {
 	ProxyURL string `json:"proxyURL,omitempty"`
 
 	// Global region configuration (fallback for all accounts)
-	Region       string `json:"region,omitempty"`       // Default region for both auth and API; defaults to us-east-1
-	AuthRegion   string `json:"authRegion,omitempty"`   // Default region for token refresh endpoints
-	ApiRegion    string `json:"apiRegion,omitempty"`    // Default region for API request hosts
+	Region     string `json:"region,omitempty"`     // Default region for both auth and API; defaults to us-east-1
+	AuthRegion string `json:"authRegion,omitempty"` // Default region for token refresh endpoints
+	ApiRegion  string `json:"apiRegion,omitempty"`  // Default region for API request hosts
 
 	// SanitizeClaudeCodePrompt is kept for backward-compatible JSON loading only.
 	// Migrated to FilterClaudeCode on first load. Do not use directly.
@@ -218,6 +218,17 @@ type Config struct {
 	FailedRequests  int     `json:"failedRequests,omitempty"`  // Failed requests count
 	TotalTokens     int     `json:"totalTokens,omitempty"`     // Total tokens processed
 	TotalCredits    float64 `json:"totalCredits,omitempty"`    // Total credits consumed
+
+	// UsageAnalytics toggles the usage/ per-request metrics recorder (see
+	// kiro-go/usage). Pointer so an absent key on disk is distinguishable from
+	// an explicit false; GetUsageConfig() defaults it to enabled.
+	UsageAnalytics *bool `json:"usageAnalytics,omitempty"`
+
+	// Usage retention windows, in days. 0/absent on disk means "not yet
+	// configured"; GetUsageConfig() applies the defaults documented there.
+	UsageRetentionRawDays    int `json:"usageRetentionRawDays,omitempty"`
+	UsageRetentionHourlyDays int `json:"usageRetentionHourlyDays,omitempty"`
+	UsageRetentionDailyDays  int `json:"usageRetentionDailyDays,omitempty"`
 }
 
 // AccountInfo contains account metadata retrieved from Kiro API.
@@ -973,6 +984,42 @@ func (a *Account) EffectiveAuthRegion() string {
 	return "us-east-1"
 }
 
+// UsageConfig holds the resolved (defaults-applied) usage analytics settings.
+// Returned by value so callers cannot mutate shared state.
+type UsageConfig struct {
+	Enabled             bool // recorder on/off; dashboard tab hidden when false
+	RetentionRawDays    int  // days of raw JSONL requests-*.jsonl to keep
+	RetentionHourlyDays int  // days of hourly rollup buckets to keep (phase 02)
+	RetentionDailyDays  int  // days of daily rollup buckets to keep (phase 02)
+}
+
+// GetUsageConfig returns the usage analytics settings with defaults applied:
+// enabled=true, raw=7d, hourly=7d, daily=90d. Defaults are applied here, not
+// persisted to disk, so shipping a new default later doesn't require a config
+// migration for existing installs that never explicitly set these keys.
+func GetUsageConfig() UsageConfig {
+	cfgLock.RLock()
+	defer cfgLock.RUnlock()
+
+	out := UsageConfig{Enabled: true, RetentionRawDays: 7, RetentionHourlyDays: 7, RetentionDailyDays: 90}
+	if cfg == nil {
+		return out
+	}
+	if cfg.UsageAnalytics != nil {
+		out.Enabled = *cfg.UsageAnalytics
+	}
+	if cfg.UsageRetentionRawDays > 0 {
+		out.RetentionRawDays = cfg.UsageRetentionRawDays
+	}
+	if cfg.UsageRetentionHourlyDays > 0 {
+		out.RetentionHourlyDays = cfg.UsageRetentionHourlyDays
+	}
+	if cfg.UsageRetentionDailyDays > 0 {
+		out.RetentionDailyDays = cfg.UsageRetentionDailyDays
+	}
+	return out
+}
+
 // EffectiveApiRegion returns the effective API region for this account,
 // resolved using the fallback chain:
 // account.apiRegion > account.region > global apiRegion > global region > "us-east-1"
@@ -994,4 +1041,3 @@ func (a *Account) EffectiveApiRegion() string {
 	}
 	return "us-east-1"
 }
-

@@ -49,6 +49,7 @@
           <div class="lang-switch" id="loginLangSwitch" role="group" aria-label="" data-i18n-aria-label="lang.label">
             <button class="lang-btn" data-lang="zh" type="button" data-i18n="lang.zh"></button>
             <button class="lang-btn" data-lang="en" type="button" data-i18n="lang.en"></button>
+            <button class="lang-btn" data-lang="vi" type="button" data-i18n="lang.vi"></button>
           </div>
           <span class="divider" aria-hidden="true"></span>
           <button id="loginThemeToggle" class="icon-btn theme-toggle" type="button" aria-label=""
@@ -107,12 +108,15 @@
                 data-i18n="tabs.settings"></span></button>
             <button type="button" class="tab" data-tab="api"><i class="fa-solid fa-plug tab-icon"></i><span
                 data-i18n="tabs.api"></span></button>
+            <button type="button" class="tab" data-tab="usage" id="usageTabBtn"><i
+                class="fa-solid fa-chart-line tab-icon"></i><span data-i18n="usage.tab"></span></button>
           </div>
         </nav>
         <div class="topbar-actions flex-wrap justify-end">
           <div class="lang-switch" id="mainLangSwitch" role="group" aria-label="" data-i18n-aria-label="lang.label">
             <button class="lang-btn" data-lang="zh" type="button" data-i18n="lang.zh"></button>
             <button class="lang-btn" data-lang="en" type="button" data-i18n="lang.en"></button>
+            <button class="lang-btn" data-lang="vi" type="button" data-i18n="lang.vi"></button>
           </div>
           <button id="mainThemeToggle" class="icon-btn theme-toggle" type="button" aria-label=""
             data-i18n-title="theme.toggle" data-i18n-aria-label="theme.toggle" data-theme="system">
@@ -486,6 +490,38 @@
           <p class="api-hint"><i class="fa-solid fa-key"></i><span data-i18n="api.statsHint"></span></p>
         </section>
       </div>
+
+      <!-- Usage tab -->
+      <div id="tabUsage" class="tab-content hidden">
+        <div class="card" id="usageCard">
+          <div class="card-header">
+            <span class="card-title" data-i18n="usage.title"></span>
+            <div class="card-actions">
+              <div class="range-picker" id="usageRangePicker" role="group">
+                <button type="button" class="range-btn" data-range="24h" data-i18n="usage.range.24h"></button>
+                <button type="button" class="range-btn" data-range="7d" data-i18n="usage.range.7d"></button>
+                <button type="button" class="range-btn" data-range="30d" data-i18n="usage.range.30d"></button>
+              </div>
+              <button class="btn btn-outline btn-sm" id="usageRefreshBtn" type="button">
+                <i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i>
+                <span class="btn-text" data-i18n="usage.refresh"></span>
+              </button>
+            </div>
+          </div>
+          <div class="usage-meta-row">
+            <span class="usage-updated-at" id="usageUpdatedAt"></span>
+            <span class="badge badge-warning hidden" id="usageDroppedBadge"></span>
+          </div>
+          <div class="stats-grid" id="usageTilesGrid"></div>
+          <div class="empty-state hidden" id="usageEmptyState" data-i18n="usage.empty"></div>
+          <div class="empty-state hidden" id="usageDisabledState" data-i18n="usage.disabled"></div>
+          <div class="empty-state hidden" id="usageErrorState"></div>
+        </div>
+        <!-- Filled in phase 05 (charts, breakdowns, request log) -->
+        <div id="usageChartMount"></div>
+        <div id="usageBreakdownMount"></div>
+        <div id="usageLogMount"></div>
+      </div>
     </div>
 
     <!-- Footer -->
@@ -644,9 +680,27 @@
       var t = document.createElement('script');
       t.src = '/admin/toast.js?v=' + v;
       document.body.appendChild(t);
+      // Injected <script> elements run as soon as they finish loading unless
+      // async is explicitly disabled, so `defer` (a no-op here) cannot be
+      // relied on for ordering. Every usage-*.js file below must load and
+      // execute, in this dependency order, before app.js so
+      // `window.UsageDashboard` (and everything it calls into) exists when
+      // app.js wires switchTab/setLang hooks to it. Phase 05 adds:
+      // usage-charts.js (pure SVG/bar-list primitives), usage-dashboard-api.js
+      // (pure fetch wrappers), usage-chart-panel.js/usage-breakdowns.js/
+      // usage-log.js (panel renderers, depend on usage-charts.js),
+      // usage-panel-events.js (delegated event wiring).
+      ['usage-charts.js', 'usage-dashboard-api.js', 'usage-dashboard-render.js',
+        'usage-chart-panel.js', 'usage-breakdowns.js', 'usage-log.js',
+        'usage-panel-events.js', 'usage-dashboard.js'].forEach(function (name) {
+        var el = document.createElement('script');
+        el.src = '/admin/' + name + '?v=' + v;
+        el.async = false;
+        document.body.appendChild(el);
+      });
       var s = document.createElement('script');
       s.src = '/admin/app.js?v=' + v;
-      s.defer = true;
+      s.async = false;
       document.body.appendChild(s);
     })();
   </script>
