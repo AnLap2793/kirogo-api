@@ -7,7 +7,7 @@
 
 ## Overview
 - **Priority:** P1
-- **Status:** pending
+- **Status:** completed (see reports/phase-02-implementation-report.md)
 - **Effort:** ~4h
 - Turn the raw record stream into hour/day rollups held in memory and persisted to
   `data/usage/rollups.json`; add retention purging; expose the in-process query functions the
@@ -135,18 +135,18 @@ query      ─► RLock ─► read buckets in range ─► aggregate ─► rel
 6. Tests (see Success Criteria).
 
 ## Todo List
-- [ ] `Cell`/`Bucket`/`Store` + `Add` (hour+day)
-- [ ] Cardinality cap with `__other__` folding
-- [ ] `Prune` for hourly/daily
-- [ ] `rollups.json` atomic save/load
-- [ ] `ReplaySince(savedAt)` startup reconciliation
-- [ ] 5-min dirty-only save ticker + save on `Close`
-- [ ] 1-h retention ticker (buckets + raw files)
-- [ ] `Summary` incl. previous-period deltas
-- [ ] `TimeSeries` zero-filled + granularity downgrade flag
-- [ ] `Breakdown` sorted + limited
-- [ ] `Requests` filtered reverse scan, bounded memory
-- [ ] Unit tests for all of the above
+- [x] `Cell`/`Bucket`/`Store` + `Add` (hour+day)
+- [x] Cardinality cap with `__other__` folding
+- [x] `Prune` for hourly/daily
+- [x] `rollups.json` atomic save/load
+- [x] `ReplaySince(savedAt)` startup reconciliation (implemented as `LoadStore` + `store.TailSince`)
+- [x] 5-min dirty-only save ticker + save on `Close`
+- [x] 1-h retention ticker (buckets + raw files)
+- [x] `Summary` incl. previous-period deltas
+- [x] `TimeSeries` zero-filled + granularity downgrade flag
+- [x] `Breakdown` sorted + limited
+- [x] `Requests` filtered reverse scan, bounded memory
+- [x] Unit tests for all of the above (see report; `-race` not runnable in this sandbox — no C toolchain)
 
 ## Success Criteria
 - Test: 1000 synthetic records across 3 hours produce correct hourly totals and correct daily
