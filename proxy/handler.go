@@ -264,6 +264,11 @@ func (h *Handler) refreshAllAccounts() {
 		if !account.Enabled || account.AccessToken == "" {
 			continue
 		}
+		// AWS-only background refresh: Codex accounts refresh on demand and have
+		// no AWS account info, so never route them through OIDC refresh / Q usage.
+		if !isKiroAccount(account) {
+			continue
+		}
 
 		// Skip token refresh for API-key credentials, but still fetch account info
 		if !account.IsApiKeyCredential() {
@@ -567,6 +572,11 @@ func (h *Handler) refreshModelsCache() {
 	aggregated := make([]ModelInfo, 0)
 	for i := range accounts {
 		account := &accounts[i]
+		// Codex model catalog is static (registered at startup); only Kiro accounts
+		// resolve their models through the AWS ListAvailableModels API.
+		if !isKiroAccount(account) {
+			continue
+		}
 		if err := h.ensureValidToken(account); err != nil {
 			logger.Warnf("[ModelsCache] Skip %s token refresh failed: %v", account.Email, err)
 			h.handleAccountFailure(account, err)
@@ -1198,7 +1208,7 @@ func (h *Handler) handleClaudeStream(w http.ResponseWriter, payload *KiroPayload
 			},
 		}
 
-		err := CallKiroAPI(account, payload, callback)
+		err := dispatchBackend(account, payload, callback)
 		if err != nil {
 			lastErr = err
 			excluded[account.ID] = true
@@ -1390,7 +1400,7 @@ func (h *Handler) handleClaudeNonStream(w http.ResponseWriter, payload *KiroPayl
 			},
 		}
 
-		err := CallKiroAPI(account, payload, callback)
+		err := dispatchBackend(account, payload, callback)
 		if err != nil {
 			lastErr = err
 			excluded[account.ID] = true
@@ -1825,7 +1835,7 @@ func (h *Handler) handleOpenAIStream(w http.ResponseWriter, payload *KiroPayload
 			},
 		}
 
-		err := CallKiroAPI(account, payload, callback)
+		err := dispatchBackend(account, payload, callback)
 		if err != nil {
 			lastErr = err
 			excluded[account.ID] = true
@@ -1942,7 +1952,7 @@ func (h *Handler) handleOpenAINonStream(w http.ResponseWriter, payload *KiroPayl
 			},
 		}
 
-		err := CallKiroAPI(account, payload, callback)
+		err := dispatchBackend(account, payload, callback)
 		if err != nil {
 			lastErr = err
 			excluded[account.ID] = true
@@ -2362,6 +2372,11 @@ func (h *Handler) apiGetAccountOverage(w http.ResponseWriter, r *http.Request, i
 		json.NewEncoder(w).Encode(map[string]string{"error": "Account not found"})
 		return
 	}
+	if !isKiroAccount(account) {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": "overage status is not supported for codex accounts"})
+		return
+	}
 
 	snap, err := FetchOverageStatus(account)
 	if err != nil {
@@ -2409,6 +2424,11 @@ func (h *Handler) apiSetAccountOverage(w http.ResponseWriter, r *http.Request, i
 	if account == nil {
 		w.WriteHeader(404)
 		json.NewEncoder(w).Encode(map[string]string{"error": "Account not found"})
+		return
+	}
+	if !isKiroAccount(account) {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": "overage toggle is not supported for codex accounts"})
 		return
 	}
 
@@ -2502,6 +2522,11 @@ func (h *Handler) apiBatchAccounts(w http.ResponseWriter, r *http.Request) {
 			}
 			if account == nil {
 				failCount++
+				continue
+			}
+			// AWS-only batch refresh: Codex accounts use on-demand OAuth refresh,
+			// never the AWS OIDC endpoint. Skip them so batch refresh stays Kiro-only.
+			if !isKiroAccount(account) {
 				continue
 			}
 			// 刷新 token
@@ -3146,7 +3171,7 @@ func (h *Handler) apiTestAccount(w http.ResponseWriter, r *http.Request, id stri
 		OnContextUsage: func(pct float64) {},
 	}
 
-	err := CallKiroAPI(account, kiroPayload, callback)
+	err := dispatchBackend(account, kiroPayload, callback)
 	if err != nil {
 		w.WriteHeader(500)
 		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
@@ -3174,6 +3199,14 @@ func (h *Handler) apiRefreshAccount(w http.ResponseWriter, r *http.Request, id s
 	if account == nil {
 		w.WriteHeader(404)
 		json.NewEncoder(w).Encode(map[string]string{"error": "Account not found"})
+		return
+	}
+
+	// AWS-only: usage/subscription info is a Kiro/AWS Q concept. Codex accounts have
+	// no equivalent, so reject rather than issue AWS calls with a Codex token.
+	if !isKiroAccount(account) {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": "account info refresh is not supported for codex accounts"})
 		return
 	}
 
@@ -3620,6 +3653,12 @@ func (h *Handler) apiExportAccounts(w http.ResponseWriter, r *http.Request) {
 
 	exportAccounts := make([]ExportAccount, 0, len(accounts))
 	for _, a := range accounts {
+		// Kiro-format export only represents AWS/Kiro credentials. Codex accounts
+		// have no Kiro credential shape, so they are skipped rather than emitted as
+		// malformed Kiro entries.
+		if !isKiroAccount(&a) {
+			continue
+		}
 		// 映射 provider 到 idp
 		idp := a.Provider
 		if idp == "" {

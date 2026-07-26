@@ -231,7 +231,13 @@ type InferenceConfig struct {
 
 // ==================== Stream Callbacks ====================
 
-// KiroStreamCallback stream response callbacks
+// KiroStreamCallback stream response callbacks.
+//
+// The callback set is shared by all backends via the Backend interface. Kiro
+// populates the text/tool/usage callbacks; OnOutputItem is optional and only the
+// Codex backend emits it, to hand back full structured output items (e.g. signed
+// reasoning with encrypted_content) without forcing them through OnText. Kiro
+// leaves it nil, so extending this struct is a no-op for existing Kiro paths.
 type KiroStreamCallback struct {
 	OnText         func(text string, isThinking bool)
 	OnToolUse      func(toolUse KiroToolUse)
@@ -239,6 +245,10 @@ type KiroStreamCallback struct {
 	OnError        func(err error)
 	OnCredits      func(credits float64)
 	OnContextUsage func(percentage float64)
+	// OnOutputItem receives a full upstream output item as raw JSON. Optional:
+	// only set by backends that need structured-item passthrough (Codex reasoning
+	// replay, Phase 05). Nil for Kiro.
+	OnOutputItem func(rawItem json.RawMessage)
 }
 
 // ==================== API Call ====================

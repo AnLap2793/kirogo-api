@@ -275,6 +275,41 @@ func TestGetNextForModelExcludingSkipsExcludedAccount(t *testing.T) {
 	}
 }
 
+func TestGetNextForBackendModelFiltersByBackend(t *testing.T) {
+	p := &AccountPool{
+		accounts: []config.Account{
+			{ID: "kiro1", Enabled: true},                        // empty backend = kiro
+			{ID: "codex1", Enabled: true, Backend: "codex"},     // codex
+		},
+		cooldowns:    make(map[string]time.Time),
+		errorCounts:  make(map[string]int),
+		modelLists:   make(map[string]map[string]bool),
+		currentIndex: ^uint64(0),
+	}
+	// Both accounts advertise the same model id, but they belong to different backends.
+	p.SetModelList("kiro1", []string{"shared-model"})
+	p.SetModelList("codex1", []string{"shared-model"})
+
+	// Requesting the codex backend must never return the kiro account.
+	for i := 0; i < 6; i++ {
+		acc := p.GetNextForBackendModelExcluding("codex", "shared-model", nil)
+		if acc == nil || acc.ID != "codex1" {
+			t.Fatalf("codex request returned %#v, want codex1", acc)
+		}
+	}
+	// Requesting the kiro backend must never return the codex account.
+	for i := 0; i < 6; i++ {
+		acc := p.GetNextForBackendModelExcluding("kiro", "shared-model", nil)
+		if acc == nil || acc.ID != "kiro1" {
+			t.Fatalf("kiro request returned %#v, want kiro1", acc)
+		}
+	}
+	// Empty backend = legacy any-backend behavior (either is acceptable).
+	if acc := p.GetNextForBackendModelExcluding("", "shared-model", nil); acc == nil {
+		t.Fatal("empty backend should still select some account")
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Reload over-usage filtering
 // ---------------------------------------------------------------------------
