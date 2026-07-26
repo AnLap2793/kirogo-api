@@ -9,7 +9,7 @@
 
 ## Overview
 - **Priority:** P1
-- **Status:** pending
+- **Status:** completed
 - **Effort:** ~3h
 - Add a 4th admin tab "Usage", the module bridge that lets a new JS file reuse `api()`/`t()`, the
   time-range picker, and the stat tiles. Charts and tables come in phase 05.
@@ -104,16 +104,43 @@ tiles. Only chart/table CSS is new (phase 05).
 7. Manual verification with DevTools offline mode.
 
 ## Todo List
-- [ ] `window.KiroAdmin` bridge in app.js
-- [ ] Tab button + `#tabUsage` shell in index.html
-- [ ] Script loader ordering fix (`async=false`) + 2 new scripts
-- [ ] `usage-dashboard.js`: state, fetch, tiles, range picker, refresh, timers
-- [ ] `switchTab` lazy load + `destroy` on leave
-- [ ] `setLang` re-render hook
-- [ ] `enabled:false` → hide tab
-- [ ] Empty state + load-failure toast
-- [ ] `usage.*` keys in en.json and zh.json (identical key sets)
-- [ ] Escaping verified on every interpolated value
+- [x] `window.KiroAdmin` bridge in app.js
+- [x] Tab button + `#tabUsage` shell in index.html
+- [x] Script loader ordering fix (`async=false`) + 2 new scripts (3 in practice —
+      `usage-dashboard-render.js` split out early, see Deviations)
+- [x] `usage-dashboard.js`: state, fetch, tiles, range picker, refresh, timers
+- [x] `switchTab` lazy load + `destroy` on leave
+- [x] `setLang` re-render hook
+- [x] `enabled:false` → hide tab
+- [x] Empty state + load-failure toast
+- [x] `usage.*` keys in en.json and zh.json (identical key sets)
+- [x] Escaping verified on every interpolated value
+
+## Deviations from plan
+1. **Split `usage-dashboard.js` into two files up front.** The single-file draft
+   hit 278 lines (over the repo's 200-250 guideline). Split into
+   `usage-dashboard.js` (state/fetch/lifecycle, 162 lines) and
+   `usage-dashboard-render.js` (pure DOM builders, 148 lines) — the exact
+   split point the plan already named for "when it grows past ~250 in phase
+   05". Loader gains a 3rd injected script (also `async=false`, loaded before
+   `usage-dashboard.js`).
+2. **No `usage-charts.js` script tag added.** The plan's loader-order diagram
+   lists `usage-charts.js` before `usage-dashboard.js`, but this phase's own
+   "Related Code Files" section only authorizes creating `usage-dashboard.js`.
+   Adding a script tag for a file phase 05 hasn't created yet would 404 on
+   every page load. Phase 05 must insert it into the loader IIFE when it
+   creates that file.
+3. **`enabled:false` hide-tab check runs once at login** (`app.js`'s
+   `loadData()` → `UsageDashboard.checkEnabled()`), reusing the summary
+   endpoint rather than adding a separate lightweight meta endpoint (none
+   exists in the phase-03 contract). This is 1 extra request at login, not
+   the "4 extra requests" insight #3 warns against (that concerns fetching
+   all 4 endpoints eagerly); first tab-open still does its own fetch for
+   current tile data, satisfying "switching to it triggers exactly 1 burst".
+4. **Delta badges omitted for zero-baseline previous periods** (`prev === 0`
+   or non-numeric) rather than showing a "new"/placeholder marker — kept the
+   scope to what the phase explicitly asked for ("delta vs previous period")
+   without inventing new UX for an edge case the phase file didn't specify.
 
 ## Success Criteria
 - Tab appears, switching to it triggers exactly 1 burst of API calls (verified in the Network tab);

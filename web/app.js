@@ -129,6 +129,7 @@
     renderVersionBadge();
     renderAccounts();
     renderPromptRules();
+    window.UsageDashboard && window.UsageDashboard.rerender();
   }
   function updateLangButtons() {
     qsa('.lang-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.lang === currentLang));
@@ -665,6 +666,7 @@
     renderEndpointCode('openaiResponsesEndpoint', baseUrl + '/v1/responses');
     renderEndpointCode('modelsEndpoint', baseUrl + '/v1/models');
     renderEndpointCode('statsEndpoint', baseUrl + '/v1/stats');
+    window.UsageDashboard && window.UsageDashboard.checkEnabled();
     setTimeout(checkUpdate, 2000);
   }
   async function loadStats() {
@@ -2623,7 +2625,20 @@
     qsa('.tab').forEach(el => el.classList.toggle('active', el.dataset.tab === tab));
     qsa('.tab-content').forEach(c => c.classList.add('hidden'));
     $('tab' + tab.charAt(0).toUpperCase() + tab.slice(1)).classList.remove('hidden');
+    if (tab === 'usage') {
+      window.UsageDashboard && window.UsageDashboard.onShow();
+    } else if (window.UsageDashboard) {
+      window.UsageDashboard.destroy();
+    }
   }
+
+  // Bridge: lets standalone modules (usage-dashboard.js) reuse existing
+  // helpers instead of duplicating them. `lang` is a getter so callers
+  // always see the live value, not a snapshot taken at bridge-creation time.
+  window.KiroAdmin = {
+    api, t, toast, escapeHtml, escapeAttr, formatNum,
+    get lang() { return currentLang; }
+  };
 
   // Event wiring
   function bindLoginEvents() {
