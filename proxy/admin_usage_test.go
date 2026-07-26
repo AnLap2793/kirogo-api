@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -380,4 +382,125 @@ func TestUsageBreakdownExposesAvgMs(t *testing.T) {
 
 func itoa(n int64) string {
 	return strconv.FormatInt(n, 10)
+}
+
+// --- Locale key parity --------------------------------------------------
+//
+// usageLocaleFiles lists every dashboard locale file the panel ships today.
+// Adding a new locale (e.g. vi.json, phase 07 of this plan) is a one-line
+// addition here — TestUsageDashboardLocalesHaveIdenticalKeySets then verifies
+// its key set against every locale already in this slice with no other code
+// change required.
+var usageLocaleFiles = []string{"en.json", "zh.json"}
+
+// TestUsageDashboardLocalesHaveIdenticalKeySets guards against the two-way
+// human error of adding a key to one locale file and forgetting the other
+// (or vice versa): every file in usageLocaleFiles must resolve to exactly the
+// same set of top-level keys. The web/locales directory is a flat
+// map[string]string (verified by inspection, no nested objects), so a
+// straightforward key-set diff is sufficient without a JSON walker.
+func TestUsageDashboardLocalesHaveIdenticalKeySets(t *testing.T) {
+	if len(usageLocaleFiles) < 2 {
+		t.Skip("need at least 2 locale files to compare")
+	}
+
+	localesDir := localesDirForTest(t)
+	keySets := make(map[string]map[string]bool, len(usageLocaleFiles))
+	for _, name := range usageLocaleFiles {
+		keySets[name] = loadLocaleKeySet(t, filepath.Join(localesDir, name))
+	}
+
+	baseline := usageLocaleFiles[0]
+	baseKeys := keySets[baseline]
+	for _, name := range usageLocaleFiles[1:] {
+		keys := keySets[name]
+		for k := range baseKeys {
+			if !keys[k] {
+				t.Errorf("locale %s is missing key %q present in %s", name, k, baseline)
+			}
+		}
+		for k := range keys {
+			if !baseKeys[k] {
+				t.Errorf("locale %s has extra key %q not present in %s", name, k, baseline)
+			}
+		}
+	}
+}
+
+// localesDirForTest resolves web/locales relative to the repo root. Tests run
+// with the package directory (proxy/) as the working directory, so the
+// locales directory is one level up.
+func localesDirForTest(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join("..", "web", "locales")
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("locales directory not found at %s: %v", dir, err)
+	}
+	return dir
+}
+
+func loadLocaleKeySet(t *testing.T, path string) map[string]bool {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read locale file %s: %v", path, err)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("parse locale file %s: %v", path, err)
+	}
+	out := make(map[string]bool, len(raw))
+	for k := range raw {
+		out[k] = true
+	}
+	return out
+}
+
+// --- XSS / escaping ---------------------------------------------------------
+
+// TestUsageRequestsAndBreakdownEscapeHostileModelName is the acceptance gate
+// for the plan's XSS requirement: a model name is attacker-controlled text
+// (the client sends whatever it wants in the `model` field) that flows
+// through as opaque data into usage.Record and then into the admin JSON API.
+// Go's encoding/json HTML-escapes '<', '>', '&' by default (json.NewEncoder's
+// SetEscapeHTML defaults to true, and admin_usage.go never disables it) —
+// this test locks that behavior in for both the /requests and /breakdown
+// responses so a future switch to a raw string-templated response (or an
+// explicit SetEscapeHTML(false)) fails loudly here first.
+func TestUsageRequestsAndBreakdownEscapeHostileModelName(t *testing.T) {
+	const hostileModel = `<img src=x onerror=alert(1)>`
+
+	h, rec := newUsageTestHandler(t)
+	now := time.Now().Unix()
+	rec.Record(usage.Record{
+		TS: now, DurMs: 10, Endpoint: usage.EndpointMessages,
+		ModelReq: hostileModel, Model: hostileModel,
+		InTokens: 1, OutTokens: 1, InSource: usage.InSourceUpstream, Status: 200,
+	})
+	flushUsageRecorder(t, rec)
+
+	for _, path := range []string{"/admin/api/usage/requests", "/admin/api/usage/breakdown?by=model"} {
+		resp := doUsageRequest(h, path, "s3cret")
+		if resp.Code != http.StatusOK {
+			t.Fatalf("%s: expected 200, got %d body=%s", path, resp.Code, resp.Body.String())
+		}
+		bodyStr := resp.Body.String()
+		if strings.Contains(bodyStr, "<img") || strings.Contains(bodyStr, "<script") {
+			t.Fatalf("%s: hostile model name was not escaped, raw markup leaked into JSON response: %s", path, bodyStr)
+		}
+		// The data must still be present as the literal escaped sequence
+		// <img (encoding/json's default HTML escaping of '<'), not
+		// silently dropped — otherwise the assertion above would pass
+		// vacuously (e.g. if the field were omitted entirely).
+		if !strings.Contains(bodyStr, "\\u003cimg") {
+			t.Fatalf("%s: expected escaped model name (\\u003cimg...) to survive the round-trip as data, got: %s", path, bodyStr)
+		}
+
+		// Response body must still decode as valid JSON (escaping didn't
+		// corrupt the payload).
+		var decoded interface{}
+		if err := json.Unmarshal(resp.Body.Bytes(), &decoded); err != nil {
+			t.Fatalf("%s: response is not valid JSON after escaping: %v", path, err)
+		}
+	}
 }

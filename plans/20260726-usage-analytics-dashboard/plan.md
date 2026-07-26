@@ -50,8 +50,8 @@ record, no time dimension, no breakdowns.
 | 02 | [Rollups, retention, query layer](phase-02-rollups-retention-and-query.md) | ✅ done (cdf950b, review-fixed 951503d) | 01 |
 | 03 | [Admin REST endpoints](phase-03-admin-usage-api-endpoints.md) | ✅ done (f75d80e) | 02 |
 | 04 | [Dashboard tab shell + stat tiles + i18n](phase-04-dashboard-tab-shell-and-tiles.md) | ✅ done (4436c94) | 03 contract frozen (can run parallel to 03) |
-| 05 | [Charts, breakdowns, request log, filters](phase-05-charts-breakdowns-request-log.md) | 🔄 in progress | 03, 04 |
-| 06 | [Tests, docs, rollout](phase-06-tests-docs-and-rollout.md) | pending | 05 |
+| 05 | [Charts, breakdowns, request log, filters](phase-05-charts-breakdowns-request-log.md) | ✅ done (ce9185e, UI review fixes pending) | 03, 04 |
+| 06 | [Tests, docs, rollout](phase-06-tests-docs-and-rollout.md) | ✅ done | 05 |
 | 07 | [Vietnamese locale (whole panel)](phase-07-vietnamese-locale.md) | pending | 05 (needs final dashboard key list) |
 
 File ownership is disjoint between 03 (Go only) and 04 (web only); all other pairs are sequential.
