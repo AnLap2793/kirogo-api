@@ -136,3 +136,68 @@ exposing this over HTTP.
 3. Phase 03 owners: wire retention config (M2), clamp Range (M4), nil-check `Rollup()` (L8),
    adopt the `To = From + N*step − 1` window convention (L1). Phase 03 is in flight in this
    tree now — these should go on its checklist.
+
+## Internal fixes (M1/M3/avgMs/minDurationMs)
+
+Applied post-phase-03, on `feat/usage-analytics-dashboard`. `go build`/`go vet` clean;
+`go test ./...` shows the same 6 pre-existing failures (2 translator, 4 network-dependent) as
+before these changes — zero new failures.
+
+### M1 — crash-replay undercount: FIXED
+`Recorder.saveRollup` (`recorder.go`) now calls a new `drainQueued()` helper first — the same
+non-blocking "drain until empty" loop `drainAndExit` already used, extracted so both call sites
+share it. Every record already sitting in `r.ch` when the save ticker fires is appended (raw
+JSONL + rollup `Add`) *before* `Store.Save` clones state and stamps `SavedAt`, so no record can
+have `TS <= SavedAt` without also already being reflected in the snapshot that watermark
+describes. `drainAndExit` now delegates to `drainQueued()` too (dedup, same behavior).
+Regression test: `TestSaveRollupDrainsQueuedRecordsBeforeStampingSavedAt`
+(`recorder_rollup_test.go`) — builds a `Recorder` by hand, places a record directly in `r.ch`,
+calls `saveRollup()`, "crashes" (nothing else touches disk), then asserts a fresh `LoadStore`
+still reports the record. Fails without the fix (record's `TS <= SavedAt` from the un-drained
+`Save`, and it's not yet in the snapshot either).
+
+### M3 — rollups.json durability: FIXED
+`Store.Save` (`rollup_store.go`) now writes the tmp file via a new `writeFileFsync` helper
+(`OpenFile` + `Write` + `Sync` + `Close`) instead of `os.WriteFile`, so the rename that follows
+is only ever pointed at data that has actually reached disk. Before that rename, the
+previously-committed `rollups.json` (if any) is rotated to `rollups.json.bak` via
+`os.Rename(path, bak)` — itself an atomic replace, same as the main commit rename — so a
+one-generation-old good snapshot always survives the next save. `LoadStore` gained a
+`readRollupDoc(path) (doc, ok, err)` helper used for both the primary path and, when the primary
+is missing/corrupt, the `.bak` path: primary failure now falls through to `.bak` before giving up
+and starting empty. Regression tests: `TestSaveFsyncsBeforeRenameAndRotatesBackup` (no `.bak`
+after the first save, `.bak` present after the second) and
+`TestLoadStoreFallsBackToBackupWhenPrimaryCorrupt` (corrupt the primary post-second-save, assert
+`LoadStore` recovers the first save's aggregate from `.bak`) in `rollup_store_test.go`.
+
+### avgMs in breakdowns: FIXED
+`Cell` (`rollup.go`) already carried `DurSum` per dimension key (it was needed for
+`SummaryTotals.AvgDurMs`/`Point.AvgDurMs` and folds correctly via `Cell.merge` — no rollup.go
+change was actually required here, despite the original ask; the gap was entirely in
+`query.go`'s flatter `BreakdownRow` shape discarding it). `BreakdownRow` (`query.go`) gained an
+`AvgMs float64` field. `Store.Breakdown` was restructured to keep working with `*Cell` (which has
+`DurSum`) through sorting *and* the `__other__` fold, converting to `BreakdownRow` only at the
+very end — so the folded remainder row's `AvgMs` is a true sum/count over everything it absorbed,
+not an approximation reconstructed from already-rounded per-key averages. Wired through
+`proxy/admin_usage_views.go`: `usageBreakdownRow` gained `avgMs` (JSON), populated in
+`toBreakdownRowView` from `row.AvgMs`. Value is left unrounded (same precision as
+`usageTotalsView.AvgDurationMs`/`usagePoint.AvgMs`, both also raw `sum/count` floats) rather than
+rounded to an integer, for consistency across the three sibling fields — noted here since the
+task phrasing said "rounded"; happy to round if phase 04 wants integer ms display. Tests:
+`TestBreakdownExposesAvgMsIncludingOtherFold` (`usage/query_test.go`, exact + folded-row math) and
+`TestUsageBreakdownExposesAvgMs` (`proxy/admin_usage_test.go`, wire-level).
+
+### minDurationMs as a real filter: FIXED
+`usage.Filter` (`requests_query.go`) gained `MinDurationMs int32` (`0` = any, same convention as
+`Status`), checked in `Filter.match` alongside every other field — so it's applied during the
+store's single bounded scan, not after. `proxy/admin_usage.go`'s `apiUsageRequests` now passes
+`minDurationMs` straight into the `usage.Filter{}` literal and calls `h.usage.Requests(filter,
+limit, offset)` directly; the `filterByMinDuration`/`pageSlice` post-fetch workaround functions
+were deleted from `admin_usage_params.go` (no longer used anywhere). Consequence: `total` in the
+`/usage/requests` response is now exact under `minDurationMs` (previously reflected the
+*pre-filter* base match count), and a deep page can no longer under-fill below `limit` while
+matching-but-fast older records exist further back — the limitation flagged in the phase-03
+report's Deviations section no longer applies. Tests: `TestRequestsFiltersByMinDurationMs`
+(`usage/requests_query_test.go`, store-level exact total) and the strengthened
+`TestUsageRequestsFiltersByMinDurationMs` (`proxy/admin_usage_test.go`, now also asserts
+`total == 1`, not just the row content).

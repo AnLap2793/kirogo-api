@@ -160,6 +160,38 @@ func TestRequestsErrOnlyFilter(t *testing.T) {
 	}
 }
 
+// TestRequestsFiltersByMinDurationMs verifies MinDurationMs narrows results
+// at the store's own scan (exact matchedTotal, not a post-process
+// approximation applied over an already-paginated slice).
+func TestRequestsFiltersByMinDurationMs(t *testing.T) {
+	dir := t.TempDir()
+	s := newStore(dir, 0)
+	t.Cleanup(func() { _ = s.Close() })
+
+	base := time.Now().UTC().Unix()
+	fast := mkRecord(base, "m")
+	fast.DurMs = 50
+	slow := mkRecord(base+1, "m")
+	slow.DurMs = 5000
+	if err := s.Append(fast); err != nil {
+		t.Fatalf("append fast: %v", err)
+	}
+	if err := s.Append(slow); err != nil {
+		t.Fatalf("append slow: %v", err)
+	}
+	if err := s.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+
+	rows, total, err := s.Requests(Filter{MinDurationMs: 1000}, 10, 0)
+	if err != nil {
+		t.Fatalf("requests: %v", err)
+	}
+	if total != 1 || len(rows) != 1 || rows[0].DurMs != 5000 {
+		t.Fatalf("expected exactly 1 slow match (total and rows both exact), got total=%d rows=%+v", total, rows)
+	}
+}
+
 // TestRequestsEmptyDirReturnsEmptyResult ensures a directory with no raw
 // files at all (nothing recorded yet) is handled gracefully.
 func TestRequestsEmptyDirReturnsEmptyResult(t *testing.T) {

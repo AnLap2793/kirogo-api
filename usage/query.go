@@ -243,6 +243,7 @@ type BreakdownRow struct {
 	Requests, Errors                 int64
 	InTokens, OutTokens, CacheTokens int64
 	Credits                          float64
+	AvgMs                            float64 // DurSum/Requests for this key, 0 when Requests==0; same formula as SummaryTotals.AvgDurMs / Point.AvgDurMs
 }
 
 // dimMap returns the breakdown map b holds for dim, or nil for an unknown
@@ -270,6 +271,13 @@ func dimMap(b *Bucket, dim string) map[string]*Cell {
 // is folded into a single "__other__" row rather than truncated away, so
 // Sum(rows.Requests) always equals the dimension's true total. limit <= 0
 // means "no limit" (return every key).
+//
+// The fold keeps working in terms of *Cell (which already carries DurSum —
+// see addRecord/merge) all the way through sorting and folding, converting to
+// the flatter BreakdownRow shape only at the very end. This is what lets the
+// folded "__other__" row's AvgMs be the true sum/count of everything it
+// absorbed, rather than an approximation reconstructed from already-rounded
+// per-key averages.
 func (s *Store) Breakdown(rg Range, dim string, limit int) []BreakdownRow {
 	gran := rg.granularity()
 	agg := make(map[string]*Cell)
@@ -290,33 +298,37 @@ func (s *Store) Breakdown(rg Range, dim string, limit int) []BreakdownRow {
 	}
 	s.mu.RUnlock()
 
-	rows := make([]BreakdownRow, 0, len(agg))
-	for k, c := range agg {
-		rows = append(rows, BreakdownRow{
-			Key: k, Requests: int64(c.Req), Errors: int64(c.Err),
-			InTokens: c.In, OutTokens: c.Out, CacheTokens: c.Cache, Credits: c.Credits,
-		})
+	keys := make([]string, 0, len(agg))
+	for k := range agg {
+		keys = append(keys, k)
 	}
-	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].Requests != rows[j].Requests {
-			return rows[i].Requests > rows[j].Requests
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := agg[keys[i]], agg[keys[j]]
+		if a.Req != b.Req {
+			return a.Req > b.Req
 		}
-		return rows[i].Key < rows[j].Key // stable tie-break for deterministic output
+		return keys[i] < keys[j] // stable tie-break for deterministic output
 	})
 
-	if limit > 0 && len(rows) > limit {
-		other := BreakdownRow{Key: otherKey}
-		for _, r := range rows[limit:] {
-			other.Requests += r.Requests
-			other.Errors += r.Errors
-			other.InTokens += r.InTokens
-			other.OutTokens += r.OutTokens
-			other.CacheTokens += r.CacheTokens
-			other.Credits += r.Credits
+	if limit > 0 && len(keys) > limit {
+		other := &Cell{}
+		for _, k := range keys[limit:] {
+			other.merge(*agg[k])
 		}
-		rows = rows[:limit]
-		if other.Requests > 0 || other.Errors > 0 {
-			rows = append(rows, other)
+		keys = keys[:limit]
+		if other.Req > 0 || other.Err > 0 {
+			agg[otherKey] = other
+			keys = append(keys, otherKey)
+		}
+	}
+
+	rows := make([]BreakdownRow, len(keys))
+	for i, k := range keys {
+		c := agg[k]
+		rows[i] = BreakdownRow{
+			Key: k, Requests: int64(c.Req), Errors: int64(c.Err),
+			InTokens: c.In, OutTokens: c.Out, CacheTokens: c.Cache, Credits: c.Credits,
+			AvgMs: avgDurMs(*c),
 		}
 	}
 	return rows

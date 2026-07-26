@@ -125,6 +125,36 @@ func TestBreakdownSortedDescendingAndFoldsRemainderIntoOther(t *testing.T) {
 	}
 }
 
+// TestBreakdownExposesAvgMsIncludingOtherFold verifies BreakdownRow.AvgMs is
+// sum(DurMs)/Requests for both a real dimension key and the folded
+// "__other__" remainder row (the true sum/count of everything absorbed, not
+// an approximation reconstructed from already-rounded per-key averages).
+func TestBreakdownExposesAvgMsIncludingOtherFold(t *testing.T) {
+	s := NewStore(0)
+	ts := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC).Unix()
+
+	addWithDur := func(model string, durMs int32) {
+		r := mkRecord(ts, model)
+		r.DurMs = durMs
+		s.Add(r)
+	}
+	addWithDur("gpt-4", 100)
+	addWithDur("gpt-4", 300)  // gpt-4 avg = (100+300)/2 = 200
+	addWithDur("claude", 50)  // folded into __other__
+	addWithDur("gemini", 150) // __other__ avg = (50+150)/2 = 100
+
+	rows := s.Breakdown(Range{From: ts, To: ts, Gran: "hour"}, "model", 1)
+	if len(rows) != 2 {
+		t.Fatalf("expected top 1 + __other__ = 2 rows, got %d: %+v", len(rows), rows)
+	}
+	if rows[0].Key != "gpt-4" || rows[0].AvgMs != 200 {
+		t.Fatalf("expected gpt-4 AvgMs=200, got %+v", rows[0])
+	}
+	if rows[1].Key != otherKey || rows[1].AvgMs != 100 {
+		t.Fatalf("expected __other__ AvgMs=100 (avg of folded claude+gemini), got %+v", rows[1])
+	}
+}
+
 // TestBreakdownUnknownDimensionReturnsEmpty guards against a typo'd
 // dimension name silently returning garbage instead of an empty result.
 func TestBreakdownUnknownDimensionReturnsEmpty(t *testing.T) {

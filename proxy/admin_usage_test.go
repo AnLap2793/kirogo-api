@@ -345,6 +345,37 @@ func TestUsageRequestsFiltersByMinDurationMs(t *testing.T) {
 	if rows[0].(map[string]interface{})["durationMs"].(float64) != 5000 {
 		t.Fatalf("expected the slow request to survive the filter, got %v", rows[0])
 	}
+	// minDurationMs is now a real usage.Filter field applied during the
+	// store's scan, so `total` reflects the filtered count exactly (1), not
+	// the pre-filter base-match count (2) a post-process workaround would
+	// have reported.
+	if total, _ := body["total"].(float64); total != 1 {
+		t.Fatalf("expected total=1 (exact under minDurationMs), got %v", body["total"])
+	}
+}
+
+// --- Breakdown avgMs -------------------------------------------------------
+
+func TestUsageBreakdownExposesAvgMs(t *testing.T) {
+	h, rec := newUsageTestHandler(t)
+	now := time.Now().Unix()
+	rec.Record(usage.Record{TS: now, DurMs: 100, Endpoint: usage.EndpointMessages, ModelReq: "m", Model: "m", InTokens: 1, OutTokens: 1, InSource: usage.InSourceUpstream, Status: 200})
+	rec.Record(usage.Record{TS: now, DurMs: 300, Endpoint: usage.EndpointMessages, ModelReq: "m", Model: "m", InTokens: 1, OutTokens: 1, InSource: usage.InSourceUpstream, Status: 200})
+	flushUsageRecorder(t, rec)
+
+	resp := doUsageRequest(h, "/admin/api/usage/breakdown?by=model", "s3cret")
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", resp.Code, resp.Body.String())
+	}
+	body := decodeJSON(t, resp.Body.Bytes())
+	rows, ok := body["rows"].([]interface{})
+	if !ok || len(rows) != 1 {
+		t.Fatalf("expected 1 row, got %v", body)
+	}
+	row := rows[0].(map[string]interface{})
+	if avgMs, _ := row["avgMs"].(float64); avgMs != 200 {
+		t.Fatalf("expected avgMs=200 ((100+300)/2), got %v", row["avgMs"])
+	}
 }
 
 func itoa(n int64) string {

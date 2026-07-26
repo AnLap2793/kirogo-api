@@ -159,25 +159,3 @@ func parseIntParam(q url.Values, name string, def, min, max int) (int, error) {
 	return n, nil
 }
 
-// filterByMinDuration keeps only records with DurMs >= min, preserving order.
-func filterByMinDuration(records []usage.Record, min int32) []usage.Record {
-	out := make([]usage.Record, 0, len(records))
-	for _, rec := range records {
-		if rec.DurMs >= min {
-			out = append(out, rec)
-		}
-	}
-	return out
-}
-
-// pageSlice returns records[offset:offset+limit], clamped to records' bounds.
-func pageSlice(records []usage.Record, offset, limit int) []usage.Record {
-	if offset >= len(records) {
-		return nil
-	}
-	end := offset + limit
-	if end > len(records) {
-		end = len(records)
-	}
-	return records[offset:end]
-}

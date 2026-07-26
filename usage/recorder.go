@@ -233,12 +233,39 @@ func (r *Recorder) run(flushInterval time.Duration) {
 // saveRollup persists the rollup Store if one exists and has unsaved
 // changes; a no-op (and no disk I/O) otherwise. Called from the writer
 // goroutine only, so it never races with Store.Add.
+//
+// Drains r.ch first (M1, phase-02 review): a record already enqueued via
+// Record() but not yet picked up by run()'s select when the save ticker fires
+// would otherwise still sit in the channel while Store.Save stamps SavedAt =
+// time.Now(). Since that record's TS is necessarily <= the new watermark, a
+// crash before the *next* save would permanently exclude it from replay
+// (TailSince only replays ts > SavedAt) even though it does reach the raw
+// JSONL log moments later — a silent, permanent aggregate undercount. Folding
+// it in first (same append() path as the normal per-record case: raw log +
+// aggregator) closes that window down to the microseconds this call takes.
 func (r *Recorder) saveRollup() {
+	r.drainQueued()
 	if r.rollup == nil {
 		return
 	}
 	if err := r.rollup.Save(r.store.dir); err != nil {
 		logger.Warnf("[usage] rollup save failed: %v", err)
+	}
+}
+
+// drainQueued appends every record already sitting in r.ch without blocking
+// (bounded by QueueSize, so this always terminates immediately). Shared by
+// saveRollup (M1 fix, above) and drainAndExit — both need "flush whatever is
+// queued right now" semantics, just at different points in the writer
+// goroutine's lifecycle. Callers must be the writer goroutine itself.
+func (r *Recorder) drainQueued() {
+	for {
+		select {
+		case rec := <-r.ch:
+			r.append(rec)
+		default:
+			return
+		}
 	}
 }
 
@@ -268,18 +295,11 @@ func (r *Recorder) append(rec Record) {
 // by QueueSize, so this always terminates) and flushes the store. Called
 // only from run(), after r.stop has fired.
 func (r *Recorder) drainAndExit() {
-	for {
-		select {
-		case rec := <-r.ch:
-			r.append(rec)
-		default:
-			if err := r.store.Flush(); err != nil {
-				logger.Warnf("[usage] final flush failed: %v", err)
-			}
-			r.saveRollup()
-			return
-		}
+	r.drainQueued()
+	if err := r.store.Flush(); err != nil {
+		logger.Warnf("[usage] final flush failed: %v", err)
 	}
+	r.saveRollup() // no-op drain (already empty above) + persists if dirty
 }
 
 // Close signals the writer goroutine to drain the queue, flush, and stop,

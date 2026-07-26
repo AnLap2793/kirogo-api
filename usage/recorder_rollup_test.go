@@ -76,6 +76,57 @@ func TestRecorderExternalAggregatorIsNotOverridden(t *testing.T) {
 	}
 }
 
+// TestSaveRollupDrainsQueuedRecordsBeforeStampingSavedAt is the M1 regression
+// test (phase-02 review): a record still sitting in the writer goroutine's
+// channel when the periodic save tick fires must be folded into the store
+// (both raw JSONL append and rollup Add) BEFORE Store.Save stamps SavedAt.
+// Without draining first, the record's TS <= the freshly-stamped SavedAt
+// would make crash replay (ts > SavedAt) skip it forever, even though it
+// does reach the raw log moments later — a silent, permanent undercount.
+//
+// The Recorder is built by hand (not via New) so the test can deterministically
+// place a record in r.ch before calling saveRollup directly, without racing a
+// live writer goroutine for who processes it first.
+func TestSaveRollupDrainsQueuedRecordsBeforeStampingSavedAt(t *testing.T) {
+	dir := t.TempDir()
+
+	rollup := NewStore(0)
+	r := &Recorder{
+		ch:         make(chan Record, 4),
+		store:      newStore(dir, 0),
+		aggregator: rollup,
+		rollup:     rollup,
+	}
+	t.Cleanup(func() { _ = r.store.Close() })
+
+	ts := time.Now().UTC().Unix()
+	rec := mkRecord(ts, "m")
+
+	// Simulate: Record() has already enqueued rec, but the writer goroutine's
+	// select has not yet picked it off r.ch when the save ticker fires.
+	r.ch <- rec
+
+	r.saveRollup() // must drain r.ch before Store.Save stamps SavedAt
+
+	if err := r.store.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+
+	// "Crash": nothing else ever reaches rollups.json or the raw log after
+	// this point. A fresh LoadStore must reproduce the record's aggregate:
+	// either it was already folded into the persisted snapshot (this fix),
+	// or (the pre-fix bug) it is lost forever, since its TS <= SavedAt
+	// excludes it from replay too.
+	loaded, err := LoadStore(dir, 0)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	rg := Range{From: hourStart(ts), To: hourStart(ts) + 3599, Gran: "hour"}
+	if got := loaded.Summary(rg).Current.Requests; got != 1 {
+		t.Fatalf("expected the queued-but-unsaved record to survive a simulated crash+replay, got %d requests (want 1)", got)
+	}
+}
+
 // TestRecorderRunRetentionPurgesRawAndPrunesRollup exercises the retention
 // pass directly (rather than waiting a real hour for the ticker) to verify
 // Recorder wires Store.Prune and store.PurgeBefore correctly end to end.

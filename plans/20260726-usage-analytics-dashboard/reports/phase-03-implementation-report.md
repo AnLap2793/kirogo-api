@@ -116,7 +116,8 @@ ignore if unused.
   "from": 1753500000, "to": 1753586400, "by": "model",
   "rows": [
     { "key": "claude-sonnet-4.5", "label": "claude-sonnet-4.5", "deleted": false,
-      "req": 80, "err": 2, "in": 30000, "out": 9000, "cache": 300, "credits": 0.9, "share": 0.66 }
+      "req": 80, "err": 2, "in": 30000, "out": 9000, "cache": 300, "credits": 0.9,
+      "avgMs": 842.5, "share": 0.66 }
   ]
 }
 ```
@@ -127,12 +128,12 @@ there is nothing to break down by client. `limit` defaults to 20, clamped (not r
 `usage.Breakdown`'s own contract) so `sum(rows.req)` always equals the dimension's true total;
 `share = row.req / sum(all returned rows.req)`. For `by=account`/`by=apikey`, `label` resolves via
 `config.GetAccounts()`/`config.ListApiKeys()`; an id with no matching entry → `label: "", deleted:
-true`. **Deviation from the phase file**: rows do **not** include an `avgMs` field.
-`usage.BreakdownRow` (query.go) does not carry a duration sum — only `Bucket`/`Cell` (unexported
-store internals) do — and adding one would mean modifying `usage/query.go`'s `BreakdownRow`
-struct and its construction loop, which the task's explicit constraint ("do not modify usage/
-query semantics... tag-only") rules out. Flagged as an unresolved question below; `Summary`'s
-top-level `avgDurationMs`/`p95ApproxMs` still cover overall latency.
+true`. **`avgMs` (added post-review, see phase-02 review report's "Internal fixes" section)**:
+`sum(DurMs)/req` for that row, `0` when `req==0`; unrounded float, same precision as
+`current.avgDurationMs`/`points[].avgMs`. The `__other__` row's `avgMs` is the true sum/count over
+every folded-in key, not an approximation of already-rounded per-key averages — `usage.Breakdown`
+keeps working in `Cell` terms (which already carry `DurSum`) through the fold and only converts to
+the wire-adjacent `BreakdownRow` shape at the end.
 
 ### GET /admin/api/usage/requests?from=&to=&limit=&offset=&model=&accountId=&apiKeyId=&endpoint=&status=&errClass=&minDurationMs=
 ```json
@@ -153,14 +154,15 @@ explicit bound this phase adds — not in `usage.Filter`/`Requests`' own contrac
 pathological page request can't force a huge scan buffer). `status`/`minDurationMs` non-numeric →
 `400`. Verified by test: the response JSON never contains a `"prompt":`/`"content":`/
 `"messages":`/`"system":`/`"text":` key (regression guard — `usage.Record` has no such field by
-design and must never grow one). **Deviation**: `minDurationMs` is not part of `usage.Filter`
-(same file-ownership constraint as above); it is applied as a secondary in-process filter over
-the page already fetched from the store (`filterByMinDuration` + `pageSlice` in
-`admin_usage_params.go`). Consequence: `total` always reflects the *base* filter's match count
-(computed by the store in one bounded scan, ignoring `minDurationMs`); a deep page combined with
-a high `minDurationMs` threshold can return fewer than `limit` rows even though older
-matching-but-fast requests exist further back in the store. Documented, accepted limitation for
-this admin-only, non-billing view — flagged below.
+design and must never grow one). **`minDurationMs` semantics (updated post-review, see phase-02
+review report's "Internal fixes" section)**: `usage.Filter` now has a `MinDurationMs int32` field
+(`0` = any), checked in `Filter.match` alongside every other field, so it is applied *during* the
+store's single bounded scan — exactly like `status`/`model`/`accountId`/etc, not as a secondary
+in-process step. `total` is therefore exact under `minDurationMs` (no longer the pre-filter base
+count), and pagination is exact too: a deep page can no longer come back under-filled while older
+matching-but-fast requests exist further back in the store. The `filterByMinDuration`/`pageSlice`
+workaround functions have been removed from `admin_usage_params.go`; the previously-documented
+limitation in this section no longer applies.
 
 ## Security
 - Every response built from an explicit view struct (`usageSummaryView` etc.) — no
@@ -187,17 +189,12 @@ this admin-only, non-billing view — flagged below.
   before asserting — no fakes/mocks of `usage` or `config`.
 
 ## Unresolved questions
-1. `usage.BreakdownRow` has no duration-sum field, so `/usage/breakdown` rows have no `avgMs`
-   despite the phase file listing it. Fixing this cleanly means adding a field to
-   `usage/query.go`'s `BreakdownRow` (and its two construction sites, including the `__other__`
-   fold) — a small, backward-compatible addition (existing tests assert individual fields, not
-   full struct literals, so nothing breaks), but it touches a file this phase was told not to
-   modify. Needs an explicit decision: accept the gap, or authorize a tag-and-field-only touch to
-   `usage/query.go`.
-2. `minDurationMs` on `/usage/requests` is a best-effort secondary filter (see contract section
-   above) rather than a proper `usage.Filter` field, for the same file-ownership reason. If exact
-   pagination under this filter matters to phase 05, `usage.Filter` needs a `MinDurationMs int32`
-   field (trivial, pattern-consistent with `Status int16`'s "0 = any" convention) — again out of
-   this phase's authorized scope to add unilaterally.
+1. ~~`usage.BreakdownRow` has no duration-sum field...~~ **Resolved.** `BreakdownRow.AvgMs` was
+   added to `usage/query.go` and wired through `usageBreakdownRow.avgMs` — see the frozen contract
+   above and the phase-02 review report's "Internal fixes" section for the change/tests.
+2. ~~`minDurationMs` on `/usage/requests` is a best-effort secondary filter...~~ **Resolved.**
+   `usage.Filter` gained `MinDurationMs int32`, applied during the store's scan; the workaround
+   functions were removed. See the frozen contract above and the phase-02 review report's
+   "Internal fixes" section.
 3. Phase-02's own unresolved item (`go test -race` never run — no cgo on this host) still stands;
    not something phase 03 can resolve either.

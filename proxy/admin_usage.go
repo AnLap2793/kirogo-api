@@ -147,15 +147,10 @@ func (h *Handler) apiUsageBreakdown(w http.ResponseWriter, r *http.Request) {
 // apiUsageRequests handles GET /admin/api/usage/requests — the paginated
 // recent-request log, enriched with resolved account/api-key labels.
 //
-// minDurationMs is not part of usage.Filter (the phase-02 query layer is
-// intentionally out of this phase's file ownership — see the report's
-// Deviations section), so it is applied here as a secondary in-process
-// filter over the page fetched from the store. This means: `total` always
-// reflects the base filter's match count (computed by the store in one
-// bounded scan); when minDurationMs trims rows, a deep page may return fewer
-// than `limit` rows even though older matching-but-fast requests exist
-// further back. Documented, accepted limitation for this admin-only,
-// non-billing view.
+// minDurationMs is a usage.Filter field (applied by the store during its
+// single bounded scan, same as every other filter field), so `total` and
+// pagination are always exact under it — no post-fetch trimming, no
+// under-filled pages.
 func (h *Handler) apiUsageRequests(w http.ResponseWriter, r *http.Request) {
 	cfg := config.GetUsageConfig()
 	if !cfg.Enabled || h.usage == nil {
@@ -200,28 +195,19 @@ func (h *Handler) apiUsageRequests(w http.ResponseWriter, r *http.Request) {
 
 	filter := usage.Filter{
 		From: rg.From, To: rg.To,
-		Endpoint:  q.Get("endpoint"),
-		Model:     q.Get("model"),
-		AccountID: q.Get("accountId"),
-		APIKeyID:  q.Get("apiKeyId"),
-		ErrClass:  q.Get("errClass"),
-		Status:    status,
+		Endpoint:      q.Get("endpoint"),
+		Model:         q.Get("model"),
+		AccountID:     q.Get("accountId"),
+		APIKeyID:      q.Get("apiKeyId"),
+		ErrClass:      q.Get("errClass"),
+		Status:        status,
+		MinDurationMs: minDurationMs,
 	}
 
-	fetchLimit, fetchOffset := limit, offset
-	if minDurationMs > 0 {
-		// Re-derive the page from the start so the post-filter slice below
-		// lands on the correct [offset:offset+limit) window.
-		fetchLimit, fetchOffset = offset+limit, 0
-	}
-	records, total, err := h.usage.Requests(filter, fetchLimit, fetchOffset)
+	records, total, err := h.usage.Requests(filter, limit, offset)
 	if err != nil {
 		usageError(w, http.StatusInternalServerError, "failed to query requests")
 		return
-	}
-	if minDurationMs > 0 {
-		records = filterByMinDuration(records, minDurationMs)
-		records = pageSlice(records, offset, limit)
 	}
 
 	lr := newLabelResolver()

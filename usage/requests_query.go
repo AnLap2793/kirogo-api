@@ -7,17 +7,19 @@ import (
 )
 
 // Filter narrows Requests to matching records. The zero value matches every
-// record. All fields other than the ts range and ErrOnly are exact-match.
+// record. All fields other than the ts range, MinDurationMs, and ErrOnly are
+// exact-match.
 type Filter struct {
-	From, To  int64  // unix seconds; 0 = unbounded on that side
-	Endpoint  string // "" = any
-	Model     string // matches either the requested or resolved model; "" = any
-	AccountID string // "" = any
-	APIKeyID  string // "" = any
-	Client    string // "" = any
-	ErrClass  string // "" = any (does not imply success-only; use ErrOnly for that)
-	Status    int16  // 0 = any
-	ErrOnly   bool   // true = only records with a non-empty ErrClass
+	From, To      int64  // unix seconds; 0 = unbounded on that side
+	Endpoint      string // "" = any
+	Model         string // matches either the requested or resolved model; "" = any
+	AccountID     string // "" = any
+	APIKeyID      string // "" = any
+	Client        string // "" = any
+	ErrClass      string // "" = any (does not imply success-only; use ErrOnly for that)
+	Status        int16  // 0 = any
+	ErrOnly       bool   // true = only records with a non-empty ErrClass
+	MinDurationMs int32  // 0 = any; keeps only records with DurMs >= this, applied during the scan so matchedTotal/pagination stay exact
 }
 
 func (f Filter) match(r Record) bool {
@@ -31,7 +33,8 @@ func (f Filter) match(r Record) bool {
 		f.Client != "" && r.Client != f.Client,
 		f.ErrClass != "" && r.ErrClass != f.ErrClass,
 		f.Status != 0 && r.Status != f.Status,
-		f.ErrOnly && r.ErrClass == "":
+		f.ErrOnly && r.ErrClass == "",
+		f.MinDurationMs != 0 && r.DurMs < f.MinDurationMs:
 		return false
 	default:
 		return true

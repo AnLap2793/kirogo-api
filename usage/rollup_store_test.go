@@ -89,6 +89,75 @@ func TestLoadStoreCorruptFileStartsEmpty(t *testing.T) {
 	}
 }
 
+// TestSaveFsyncsBeforeRenameAndRotatesBackup verifies the M3 fix's plumbing
+// directly: Save fsyncs the tmp file (implicitly, via writeFileFsync not
+// erroring) and, on a second Save, rotates the previously-committed file to
+// rollups.json.bak rather than discarding it.
+func TestSaveFsyncsBeforeRenameAndRotatesBackup(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(0)
+	ts := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC).Unix()
+	s.Add(mkRecord(ts, "m"))
+
+	if err := s.Save(dir); err != nil {
+		t.Fatalf("first save: %v", err)
+	}
+	if _, err := os.Stat(rollupPath(dir) + ".bak"); !os.IsNotExist(err) {
+		t.Fatalf("expected no .bak after the very first save, stat err=%v", err)
+	}
+
+	s.Add(mkRecord(ts, "m2"))
+	if err := s.Save(dir); err != nil {
+		t.Fatalf("second save: %v", err)
+	}
+	if _, err := os.Stat(rollupPath(dir) + ".bak"); err != nil {
+		t.Fatalf("expected rollups.json.bak to exist after a second save, stat err: %v", err)
+	}
+}
+
+// TestLoadStoreFallsBackToBackupWhenPrimaryCorrupt is the M3 regression test
+// (phase-02 review): Save rotates the previous good rollups.json to
+// rollups.json.bak before committing the new one; if the primary file is
+// later found corrupt (e.g. a torn write from a power loss with no fsync),
+// LoadStore must recover from the backup rather than silently starting
+// empty.
+func TestLoadStoreFallsBackToBackupWhenPrimaryCorrupt(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(0)
+	ts := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC).Unix()
+	s.Add(mkRecord(ts, "m"))
+
+	if err := s.Save(dir); err != nil {
+		t.Fatalf("first save: %v", err)
+	}
+	// Second save rotates the good first-save file into rollups.json.bak.
+	s.Add(mkRecord(ts, "m2"))
+	if err := s.Save(dir); err != nil {
+		t.Fatalf("second save: %v", err)
+	}
+	if _, err := os.Stat(rollupPath(dir) + ".bak"); err != nil {
+		t.Fatalf("expected rollups.json.bak to exist after a second save, stat err: %v", err)
+	}
+
+	// Corrupt the primary file (simulating a torn write surviving a power loss).
+	if err := os.WriteFile(rollupPath(dir), []byte("{not json"), 0600); err != nil {
+		t.Fatalf("corrupt primary: %v", err)
+	}
+
+	loaded, err := LoadStore(dir, 0)
+	if err != nil {
+		t.Fatalf("expected LoadStore to recover from backup, got error %v", err)
+	}
+	rg := Range{From: hourStart(ts), To: hourStart(ts) + 3599, Gran: "hour"}
+	// The backup only reflects the first save's state (1 request): the
+	// corruption hit the primary file written by the *second* save, so
+	// falling back to .bak recovers the snapshot as of the first save, not
+	// the second's addition.
+	if got := loaded.Summary(rg).Current.Requests; got != 1 {
+		t.Fatalf("expected fallback to the .bak snapshot (1 request), got %d", got)
+	}
+}
+
 // TestReplaySinceReproducesPreCrashAggregate is the plan's explicit success
 // criterion: save -> mutate (simulated: append post-save records only to
 // the raw log, as a crash would) -> load -> ReplaySince (invoked internally

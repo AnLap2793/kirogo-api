@@ -103,9 +103,9 @@ type usageTimeSeriesView struct {
 }
 
 // usageBreakdownRow is one dimension value's totals within the requested
-// window. Deliberately has no avgMs field: usage.BreakdownRow does not carry
-// a duration sum (see the phase-03 implementation report's "Deviations"
-// section for why this was not added to the usage/ query layer).
+// window. AvgMs mirrors usage.BreakdownRow.AvgMs (sum(DurMs)/Requests for
+// this key, 0 when Requests==0) — same shape/precision as usagePoint.AvgMs
+// and usageTotalsView.AvgDurationMs.
 type usageBreakdownRow struct {
 	Key         string  `json:"key"`
 	Label       string  `json:"label"`
@@ -116,6 +116,7 @@ type usageBreakdownRow struct {
 	OutTokens   int64   `json:"out"`
 	CacheTokens int64   `json:"cache"`
 	Credits     float64 `json:"credits"`
+	AvgMs       float64 `json:"avgMs"`
 	Share       float64 `json:"share"`
 }
 
@@ -136,7 +137,7 @@ func toBreakdownRowView(row usage.BreakdownRow, by string, lr labelResolver, tot
 		Key: row.Key, Label: label, Deleted: deleted,
 		Requests: row.Requests, Errors: row.Errors,
 		InTokens: row.InTokens, OutTokens: row.OutTokens, CacheTokens: row.CacheTokens,
-		Credits: row.Credits, Share: safeRate(row.Requests, total),
+		Credits: row.Credits, AvgMs: row.AvgMs, Share: safeRate(row.Requests, total),
 	}
 }
 
