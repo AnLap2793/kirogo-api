@@ -42,9 +42,10 @@ type BackendRequest struct {
 	// Kiro is the translated Kiro payload. Populated for the Kiro backend.
 	Kiro *KiroPayload
 
-	ClientModel string // client-supplied model name, before alias mapping
+	ClientModel string // canonical model for the owning backend (alias/prefix resolved)
 	Thinking    bool   // whether thinking/reasoning is enabled for this request
 	SessionKey  string // stable session scope for reasoning replay (Phase 05); empty = none
+	Backend     string // resolved owning backend (config.BackendKiro / BackendCodex)
 }
 
 // TokenResult carries the outcome of a credential refresh. Named fields (not a

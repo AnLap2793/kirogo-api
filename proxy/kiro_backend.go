@@ -64,6 +64,19 @@ func dispatchBackend(account *config.Account, payload *KiroPayload, callback *Ki
 	return backend.Call(context.Background(), account, &BackendRequest{Kiro: payload}, callback)
 }
 
+// dispatchBackendReq routes a fully-populated BackendRequest (carrying the typed
+// source request for Codex and the Kiro payload for Kiro) through the account's
+// backend. The Kiro payload is set on the request here so callers keep passing the
+// KiroPayload they already build; Codex ignores it and reads the typed request.
+func dispatchBackendReq(account *config.Account, req *BackendRequest, payload *KiroPayload, callback *KiroStreamCallback) error {
+	backend, err := ResolveBackend(account)
+	if err != nil {
+		return err
+	}
+	req.Kiro = payload
+	return backend.Call(context.Background(), account, req, callback)
+}
+
 // Refresh renews the account's Kiro credentials, returning the rotated tokens and
 // profile ARN. Callers persist the result (including ProfileArn) atomically.
 func (b *KiroBackend) Refresh(ctx context.Context, account *config.Account) (TokenResult, error) {

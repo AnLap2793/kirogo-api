@@ -7,8 +7,18 @@
 
 ## Overview
 - **Priority:** high
-- **Status:** pending
+- **Status:** 🔄 backend endpoints DONE (tests xanh); UI (badges/modal/i18n) còn lại.
 - Thêm login Codex headless-safe và hiển thị capability đúng theo backend.
+
+## Tiến độ
+- [x] `proxy/admin_codex_auth.go`: `POST /admin/api/auth/codex/start` (authUrl + opaque sessionId),
+  `/complete` (full callback URL hoặc {code,state}; bare code reject; state verify+consume một lần;
+  exchange; tạo account Backend=codex/AuthMethod=codex_oauth atomically; **seed model list = catalog**
+  để pool route được). Body-limit, admin auth qua handleAdminAPI. Test seam `newCodexAuthClient`.
+- [x] Tests: extractCodeState, start, complete(unknown session/bare code reject), full happy path
+  (exchange→account created→model list seeded). All pass.
+- [ ] UI: `web/index.html`+`app.js` login modal, backend badge, ẩn usage/overage/profile/Kiro-export
+  actions cho Codex, i18n EN/ZH, accessibility. (Frontend — verify thủ công.)
 
 ## Requirements
 - `POST /admin/api/auth/codex/start` trả auth URL + opaque session ID.

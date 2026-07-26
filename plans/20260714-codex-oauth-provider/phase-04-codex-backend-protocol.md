@@ -21,9 +21,12 @@
   Refresh(adapter auth/codex→TokenResult), 401/403→auth, 429→rate/quota. `RegisterCodexBackend`.
 - [x] ResolveBackend → codexBackendSingleton. Backend e2e test qua fake upstream: text stream, tool call,
   incomplete-not-success, auth error redaction, list models — all pass. Differential: 0 new proxy failure.
-- [ ] **Handler wiring** (còn lại): 3 endpoint resolve model→backend, chọn account cùng backend
-  (`GetNextForBackendModelExcluding`), populate typed request + Source trên BackendRequest,
-  gọi `RegisterCodexBackend` lúc startup. Đây là bước tích hợp hot-path cuối của phase 04.
+- [x] **Handler wiring** DONE: 3 endpoint (Claude/Chat/Responses) resolve model→backend via
+  `ResolveModelBackend` (ambiguity→400), chọn account cùng backend `GetNextForBackendModelExcluding`,
+  gate `ensureValidToken` cho Kiro-only, populate typed request+Source trên BackendRequest,
+  `dispatchBackendReq`. `RegisterCodexBackend` gọi lúc `NewHandler`. 0 new test failure.
+
+**Status: ✅ done** — Codex reachable qua cả 3 public endpoint.
 
 ## Requirements
 - URL mặc định `https://chatgpt.com/backend-api/codex/responses`.
