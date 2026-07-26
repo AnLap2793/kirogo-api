@@ -39,9 +39,12 @@
   const storedRange = (() => {
     try { return localStorage.getItem(STORAGE_KEY); } catch (e) { return null; }
   })();
+  // hasOwnProperty, not truthiness — a tampered value like '__proto__' must
+  // not resolve through the prototype chain (review L2).
+  const validStoredRange = !!storedRange && Object.prototype.hasOwnProperty.call(RANGE_SECONDS, storedRange);
 
   const state = {
-    range: RANGE_SECONDS[storedRange] ? storedRange : '24h',
+    range: validStoredRange ? storedRange : '24h',
     data: null,
     loading: false,
     error: null,
@@ -49,6 +52,13 @@
     timer: null,
     visible: false,
     eventsBound: false,
+    // Request-epoch counters (last-write-wins, see refresh* below / review
+    // H1): each refresh bumps its section's epoch before awaiting; a
+    // response only applies if its epoch is still current on completion.
+    summaryEpoch: 0,
+    timeseriesEpoch: 0,
+    breakdownEpoch: 0,
+    requestsEpoch: 0,
     // Chart panel
     chartMode: 'requests', // 'requests' | 'tokens' — client-side toggle, no refetch
     timeseries: null, timeseriesLoading: false, timeseriesError: null,
@@ -89,71 +99,56 @@
     }
   }
 
-  async function refreshSummary() {
+  // Shared refresh skeleton (last-write-wins epoch, review H1): always
+  // issues the fetch — no in-flight early return, so a range flip / refresh
+  // click / dim change / log page action is never dropped. `epoch` is
+  // captured before the await; if a newer refresh for the same section
+  // bumped `state[epochField]` by the time this one settles, its result is
+  // discarded — never applied, never clears loading, never redraws. Only the
+  // most recently issued fetch per section can win, so the screen always
+  // reflects one consistent request (fixes H1; M3 falls out for free).
+  async function runRefresh(epochField, loadingField, doFetch, drawFn, onSuccess, onError) {
     const K = bridge();
-    if (!K || !api() || state.loading) return;
-    state.loading = true;
-    draw();
+    if (!K || !api()) return;
+    const epoch = ++state[epochField];
+    state[loadingField] = true;
+    drawFn();
     try {
-      const data = await api().fetchSummary(K, state.range);
-      state.data = data;
-      state.error = null;
-      applyEnabled(data ? data.enabled !== false : false);
+      const result = await doFetch(K);
+      if (epoch === state[epochField]) onSuccess(result);
     } catch (e) {
-      state.error = e;
-      K.toast(K.t('usage.loadFailed'), 'error');
+      if (epoch === state[epochField]) onError(e, K);
     } finally {
-      state.loading = false;
-      draw();
+      if (epoch === state[epochField]) {
+        state[loadingField] = false;
+        drawFn();
+      }
     }
   }
 
-  async function refreshChart() {
-    const K = bridge();
-    if (!K || !api() || state.timeseriesLoading) return;
-    state.timeseriesLoading = true;
-    drawChart();
-    try {
-      state.timeseries = await api().fetchTimeSeries(K, state.range);
-      state.timeseriesError = null;
-    } catch (e) {
-      state.timeseriesError = e;
-    } finally {
-      state.timeseriesLoading = false;
-      drawChart();
-    }
+  function refreshSummary() {
+    return runRefresh('summaryEpoch', 'loading', (K) => api().fetchSummary(K, state.range), draw,
+      (data) => { state.data = data; state.error = null; applyEnabled(data ? data.enabled !== false : false); },
+      (e, K) => { state.error = e; K.toast(K.t('usage.loadFailed'), 'error'); });
   }
 
-  async function refreshBreakdown() {
-    const K = bridge();
-    if (!K || !api() || state.breakdownLoading) return;
-    state.breakdownLoading = true;
-    drawBreakdown();
-    try {
-      state.breakdown = await api().fetchBreakdown(K, state.range, state.dim);
-      state.breakdownError = null;
-    } catch (e) {
-      state.breakdownError = e;
-    } finally {
-      state.breakdownLoading = false;
-      drawBreakdown();
-    }
+  function refreshChart() {
+    return runRefresh('timeseriesEpoch', 'timeseriesLoading', (K) => api().fetchTimeSeries(K, state.range), drawChart,
+      (ts) => { state.timeseries = ts; state.timeseriesError = null; },
+      (e) => { state.timeseriesError = e; });
   }
 
-  async function refreshLog() {
-    const K = bridge();
-    if (!K || !api() || state.requestsLoading) return;
-    state.requestsLoading = true;
-    drawLog();
-    try {
-      state.requests = await api().fetchRequests(K, state.range, state.filters, state.page, LOG_PAGE_SIZE);
-      state.requestsError = null;
-    } catch (e) {
-      state.requestsError = e;
-    } finally {
-      state.requestsLoading = false;
-      drawLog();
-    }
+  function refreshBreakdown() {
+    return runRefresh('breakdownEpoch', 'breakdownLoading', (K) => api().fetchBreakdown(K, state.range, state.dim), drawBreakdown,
+      (bd) => { state.breakdown = bd; state.breakdownError = null; },
+      (e) => { state.breakdownError = e; });
+  }
+
+  function refreshLog() {
+    return runRefresh('requestsEpoch', 'requestsLoading',
+      (K) => api().fetchRequests(K, state.range, state.filters, state.page, LOG_PAGE_SIZE), drawLog,
+      (reqs) => { state.requests = reqs; state.requestsError = null; },
+      (e) => { state.requestsError = e; });
   }
 
   // Range change / periodic auto-refresh / manual refresh button: refetch
@@ -227,7 +222,10 @@
     const R = renderer();
     if (R) R.updateRangeButtons(state.range);
     await refreshAll();
-    startTimer();
+    // Guard against destroy() having run mid-await (tab switched away before
+    // the initial fetch settled) — otherwise startTimer() would still arm an
+    // interval that outlives the tab (review M1).
+    if (state.visible) startTimer();
   }
 
   function destroy() {

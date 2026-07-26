@@ -133,10 +133,59 @@
     );
   }
 
+  // Filter row input ids — kept in one place so the snapshot/restore below
+  // (review M2) and filterRow()'s markup never drift apart.
+  const FILTER_INPUT_IDS = [
+    'usageFilterEndpoint', 'usageFilterStatusClass', 'usageFilterModel',
+    'usageFilterAccountId', 'usageFilterApiKeyId', 'usageFilterMinDuration',
+  ];
+
+  // render() rebuilds the whole mount (including the filter row) on every
+  // call — auto-refresh (60s timer), language toggle, and page/dim actions
+  // all funnel through here. Without this, an operator mid-way through
+  // typing an unapplied filter value loses the text and focus every time an
+  // auto-refresh tick lands (review M2). Snapshot the live DOM values +
+  // focused element/selection before rebuilding, then restore them onto the
+  // freshly-built inputs — cheap, and correct regardless of *why* render()
+  // was called (no need to distinguish "data refresh" from "lang change").
+  function snapshotFilterInputs(mount) {
+    if (!mount) return null;
+    const focused = document.activeElement;
+    const focusedInMount = focused && mount.contains(focused) && focused.id;
+    const values = {};
+    FILTER_INPUT_IDS.forEach((id) => {
+      const el = $(id);
+      if (el) values[id] = el.value;
+    });
+    return {
+      values,
+      focusedId: focusedInMount ? focused.id : null,
+      selectionStart: focusedInMount && typeof focused.selectionStart === 'number' ? focused.selectionStart : null,
+      selectionEnd: focusedInMount && typeof focused.selectionEnd === 'number' ? focused.selectionEnd : null,
+    };
+  }
+
+  function restoreFilterInputs(snapshot) {
+    if (!snapshot) return;
+    Object.keys(snapshot.values).forEach((id) => {
+      const el = $(id);
+      if (el && el.value !== snapshot.values[id]) el.value = snapshot.values[id];
+    });
+    if (!snapshot.focusedId) return;
+    const el = $(snapshot.focusedId);
+    if (!el) return;
+    el.focus();
+    if (snapshot.selectionStart === null || typeof el.setSelectionRange !== 'function') return;
+    // Some input types (e.g. type=number) throw on setSelectionRange —
+    // non-fatal, focus alone is still restored.
+    try { el.setSelectionRange(snapshot.selectionStart, snapshot.selectionEnd); } catch (e) { /* unsupported for this input type */ }
+  }
+
   // st: { requests, requestsLoading, requestsError, filters, page }
   function render(K, st) {
     const mount = $('usageLogMount');
     if (!mount || !K) return;
+    const snapshot = snapshotFilterInputs(mount);
     const view = st.requests;
     const hasData = view && view.enabled !== false;
     const rows = hasData ? (view.rows || []) : [];
@@ -159,6 +208,7 @@
       '<div class="card usage-log-card' + (st.requestsLoading ? ' is-loading' : '') + '">' +
       '<div class="card-header"><span class="card-title">' + K.escapeHtml(K.t('usage.log.title')) + '</span></div>' +
       filterRow(K, st.filters) + body + '</div>';
+    restoreFilterInputs(snapshot);
   }
 
   // readFilters: pulls the current filter-row values back out of the DOM.

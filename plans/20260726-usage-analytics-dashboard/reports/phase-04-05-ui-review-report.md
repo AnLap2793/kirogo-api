@@ -239,6 +239,76 @@ Payloads traced end-to-end and confirmed neutralized:
 - XSS findings: 0 (bypass attempts: attribute-breakout, single-quote, SVG text, URL — all blocked)
 - Issues: 0 critical / 1 high / 3 medium / 10 low-info
 
+## Fix disposition
+
+Fixed on `feat/usage-analytics-dashboard` (uncommitted working tree, files:
+`web/usage-dashboard.js`, `web/usage-log.js`, `web/usage-dashboard-render.js`).
+
+- **H1 (range/refresh race, dropped refetch / mixed-range data)** — FIXED.
+  Replaced the four boolean `state.*Loading` early-return guards in
+  `usage-dashboard.js` with a per-section monotonic request-epoch
+  (`summaryEpoch`/`timeseriesEpoch`/`breakdownEpoch`/`requestsEpoch`),
+  centralized in a new `runRefresh(epochField, loadingField, doFetch, drawFn,
+  onSuccess, onError)` helper. Every refresh now always issues its fetch;
+  `epoch` is captured synchronously before the `await` and only the response
+  whose epoch is still current on settle applies data / clears loading /
+  redraws. Range picker, refresh button, dim change, and log prev/next now
+  always refetch (never dropped) and can never render a stale or mixed-range
+  result. Verified with a vm-based harness loading the real file (see
+  Verification below): rapid 24h→30d flip with the *old* request resolving
+  *after* the new one never renders 24h data under a 30d label.
+- **M1 (timer survives leaving tab)** — FIXED. `onShow()` now does
+  `await refreshAll(); if (state.visible) startTimer();` — if `destroy()` ran
+  during the initial await (tab switched away), the interval is never armed.
+  Verified: destroy-mid-await path produces zero extra `setInterval` calls.
+- **M2 (auto-refresh wipes typed filter text/focus)** — FIXED. `usage-log.js`
+  `render()` now snapshots the live filter-input values + focused
+  element/selection *before* rebuilding `mount.innerHTML`, and restores them
+  onto the freshly-built inputs afterward (`snapshotFilterInputs`/
+  `restoreFilterInputs`). Works uniformly for auto-refresh ticks, language
+  re-renders, and page/dim redraws without needing to special-case the
+  trigger. Verified: an unapplied "gpt-unsaved-typing" model-filter edit +
+  cursor position/focus survive a simulated auto-refresh `render()` call.
+- **M3 (state mutation on dropped refetch)** — FIXED as a consequence of H1.
+  `onLogNext`/`onLogPrev`/`onDim` still mutate `state.page`/`state.dim`
+  synchronously before calling refresh, but since refresh is now never
+  dropped (no more early-return guard), the mutation and its fetch are always
+  paired 1:1 — the old "phantom page" desync is structurally impossible now,
+  not just CSS-guarded.
+- **L2 (localStorage range validated by truthiness)** — FIXED.
+  `RANGE_SECONDS[storedRange]` replaced with
+  `Object.prototype.hasOwnProperty.call(RANGE_SECONDS, storedRange)` in
+  `usage-dashboard.js`. Verified against `'__proto__'`, `'constructor'`,
+  `'hasOwnProperty'`, and other tampered values — all fall back to `'24h'`.
+- **L5 (`tileHtml` tooltip trusted-caller)** — FIXED. `tileHtml` now takes
+  `K` as its first argument and escapes `opts.tooltip` internally via
+  `K.escapeAttr`; the sole caller (`renderTiles`'s `inputTooltip`) now passes
+  the raw i18n string instead of pre-escaping, avoiding double-escaping.
+  Verified an XSS payload in the tooltip renders with its leading quote
+  escaped (attribute cannot be broken out of).
+- **Out of scope (explicitly, per task instructions):** L1 (mixed
+  timezones/UTC axis label), L3 (duplicated constants), L4 (empty-state
+  banner over zero tiles), L6 (commit message wording), L7 (toast.js
+  `async=false`), L8 (status=200 exact-match filter), L9 (offset clamp edge),
+  L10 (hardcoded " ms" unit) — left untouched, unchanged from the reviewed
+  commits.
+
+### Verification method
+The phase-05 fake-DOM harness was ad-hoc and not committed (per
+phase-05-implementation-report.md's Verification section and this report's
+Unresolved Question #3), so no existing test file could be re-run. Built a
+new ad-hoc (not committed) Node `vm` harness loading the actual, unmodified
+`usage-dashboard.js`/`usage-log.js`/`usage-dashboard-render.js` files against
+minimal hand-rolled `document`/`window` stubs (same approach phase-05 used) —
+11 assertions covering H1 (mixed-range render + dropped-refetch), M1 (timer
+arm/no-arm), M2 (filter text/focus survival), L2 (prototype-pollution-style
+storage values), and L5 (tooltip escaping). All 11 passed. `node --check`
+clean on all three modified files plus a re-check of every other `web/*.js`
+file (unchanged) for regressions. Did not spin up `go run .` — no `.go`
+files were touched by this fix pass and the harness exercises the exact
+async/DOM logic the review flagged more precisely than manual browser
+clicking would (controlled promise-resolution ordering to force the race).
+
 ## Unresolved Questions
 1. Is the 60s auto-refresh intended to include the request log (M2 trade-off), or only
    summary/chart? Spec says "auto-refresh" without enumerating panels.

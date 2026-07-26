@@ -26,8 +26,12 @@
     return '<span class="stat-delta stat-delta-' + dir + '">' + sign + pct.toFixed(1) + '%</span>';
   }
 
-  function tileHtml(opts) {
-    const tooltipAttr = opts.tooltip ? ' title="' + opts.tooltip + '"' : '';
+  // opts.tooltip is escaped here (not left to the caller, review L5) so the
+  // helper is safe-by-default even if a future caller forgets to pre-escape;
+  // the KiroAdmin bridge is required for renderTiles() calls anyway, so a
+  // missing K here would already be a broken caller — guard defensively.
+  function tileHtml(K, opts) {
+    const tooltipAttr = opts.tooltip ? ' title="' + (K ? K.escapeAttr(opts.tooltip) : opts.tooltip) + '"' : '';
     return (
       '<div class="stat-card"' + tooltipAttr + '>' +
       '<div class="stat-card-title">' + opts.title + '</div>' +
@@ -55,38 +59,39 @@
     const prev = data.previous || {};
     const estBadge = '<span class="badge badge-muted stat-badge-est">' + K.escapeHtml(K.t('usage.badge.estimated')) + '</span>';
     const estPct = Math.round((data.estimatedShare || 0) * 100);
-    const inputTooltip = K.escapeAttr(K.t('usage.badge.estimatedHint', estPct));
+    // Raw (unescaped) — tileHtml() escapes tooltip itself now (review L5).
+    const inputTooltip = K.t('usage.badge.estimatedHint', estPct);
 
     grid.innerHTML = [
-      tileHtml({
+      tileHtml(K, {
         icon: 'fa-route', title: K.escapeHtml(K.t('usage.tile.requests')),
         value: String(cur.requests || 0), sub: deltaHtml(cur.requests, prev.requests)
       }),
-      tileHtml({
+      tileHtml(K, {
         icon: 'fa-triangle-exclamation', title: K.escapeHtml(K.t('usage.tile.errorRate')),
         value: fmtPct(cur.errorRate || 0), sub: deltaHtml(cur.errorRate, prev.errorRate)
       }),
-      tileHtml({
+      tileHtml(K, {
         icon: 'fa-arrow-down', title: K.escapeHtml(K.t('usage.tile.inputTokens')),
         value: K.formatNum(cur.inTokens || 0), sub: deltaHtml(cur.inTokens, prev.inTokens), tooltip: inputTooltip
       }),
-      tileHtml({
+      tileHtml(K, {
         icon: 'fa-arrow-up', title: K.escapeHtml(K.t('usage.tile.outputTokens')),
         value: K.formatNum(cur.outTokens || 0), badge: estBadge, sub: deltaHtml(cur.outTokens, prev.outTokens)
       }),
-      tileHtml({
+      tileHtml(K, {
         icon: 'fa-coins', title: K.escapeHtml(K.t('usage.tile.credits')),
         value: (cur.credits || 0).toFixed(2), sub: deltaHtml(cur.credits, prev.credits)
       }),
-      tileHtml({
+      tileHtml(K, {
         icon: 'fa-gauge-high', title: K.escapeHtml(K.t('usage.tile.avgLatency')),
         value: fmtMs(cur.avgDurationMs || 0),
         sub: '<span class="stat-label">' + K.escapeHtml(K.t('usage.tile.p95')) + '</span> ' +
           '<span class="stat-value-sm">' + fmtMs(cur.p95ApproxMs || 0) + '</span>'
       }),
-      tileHtml({ icon: 'fa-layer-group', title: K.escapeHtml(K.t('usage.tile.activeModels')), value: String(data.activeModels || 0) }),
-      tileHtml({ icon: 'fa-users', title: K.escapeHtml(K.t('usage.tile.activeAccounts')), value: String(data.activeAccounts || 0) }),
-      tileHtml({ icon: 'fa-key', title: K.escapeHtml(K.t('usage.tile.activeKeys')), value: String(data.activeApiKeys || 0) }),
+      tileHtml(K, { icon: 'fa-layer-group', title: K.escapeHtml(K.t('usage.tile.activeModels')), value: String(data.activeModels || 0) }),
+      tileHtml(K, { icon: 'fa-users', title: K.escapeHtml(K.t('usage.tile.activeAccounts')), value: String(data.activeAccounts || 0) }),
+      tileHtml(K, { icon: 'fa-key', title: K.escapeHtml(K.t('usage.tile.activeKeys')), value: String(data.activeApiKeys || 0) }),
     ].join('');
   }
 
