@@ -1288,7 +1288,7 @@ func (h *Handler) handleClaudeStream(w http.ResponseWriter, payload *KiroPayload
 		h.usage.Record(meta.success(successFields{
 			Model: model, AccountID: account.ID, InTokens: inputTokens, OutTokens: outputTokens,
 			InSource: inSource, CacheRead: cacheUsage.CacheReadInputTokens, CacheWrite: cacheUsage.CacheCreationInputTokens,
-			Credits: credits, ToolCalls: len(toolUses),
+			Credits: credits, ToolCalls: len(toolUses), Attempts: attempt + 1,
 		}))
 
 		stopReason := "end_turn"
@@ -1485,7 +1485,7 @@ func (h *Handler) handleClaudeNonStream(w http.ResponseWriter, payload *KiroPayl
 		h.usage.Record(meta.success(successFields{
 			Model: model, AccountID: account.ID, InTokens: inputTokens, OutTokens: outputTokens,
 			InSource: inSource, CacheRead: cacheUsage.CacheReadInputTokens, CacheWrite: cacheUsage.CacheCreationInputTokens,
-			Credits: credits, ToolCalls: len(toolUses),
+			Credits: credits, ToolCalls: len(toolUses), Attempts: attempt + 1,
 		}))
 
 		responseThinkingContent := rawThinkingContent
@@ -1950,7 +1950,7 @@ func (h *Handler) handleOpenAIStream(w http.ResponseWriter, payload *KiroPayload
 		h.pool.UpdateStats(account.ID, inputTokens+outputTokens, credits)
 		h.usage.Record(meta.success(successFields{
 			Model: model, AccountID: account.ID, InTokens: inputTokens, OutTokens: outputTokens,
-			InSource: inSource, Credits: credits, ToolCalls: len(toolCalls),
+			InSource: inSource, Credits: credits, ToolCalls: len(toolCalls), Attempts: attempt + 1,
 		}))
 
 		finishReason := "stop"
@@ -2069,7 +2069,7 @@ func (h *Handler) handleOpenAINonStream(w http.ResponseWriter, payload *KiroPayl
 		h.pool.UpdateStats(account.ID, inputTokens+outputTokens, credits)
 		h.usage.Record(meta.success(successFields{
 			Model: model, AccountID: account.ID, InTokens: inputTokens, OutTokens: outputTokens,
-			InSource: inSource, Credits: credits, ToolCalls: len(toolUses),
+			InSource: inSource, Credits: credits, ToolCalls: len(toolUses), Attempts: attempt + 1,
 		}))
 
 		thinkingFormat := config.GetThinkingConfig().OpenAIFormat

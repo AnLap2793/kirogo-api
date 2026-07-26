@@ -202,7 +202,7 @@ func (h *Handler) handleResponsesNonStream(
 		h.pool.UpdateStats(account.ID, inputTokens+outputTokens, credits)
 		h.usage.Record(meta.success(successFields{
 			Model: model, AccountID: account.ID, InTokens: inputTokens, OutTokens: outputTokens,
-			InSource: inSource, Credits: credits, ToolCalls: len(toolUses),
+			InSource: inSource, Credits: credits, ToolCalls: len(toolUses), Attempts: attempt + 1,
 		}))
 
 		respObj := buildResponsesObject(respID, model, finalContent, toolUses, inputTokens, outputTokens, req)
@@ -567,7 +567,7 @@ func (h *Handler) handleResponsesStream(
 		h.pool.UpdateStats(account.ID, inputTokens+outputTokens, credits)
 		h.usage.Record(meta.success(successFields{
 			Model: model, AccountID: account.ID, InTokens: inputTokens, OutTokens: outputTokens,
-			InSource: inSource, Credits: credits, ToolCalls: len(toolUses),
+			InSource: inSource, Credits: credits, ToolCalls: len(toolUses), Attempts: attempt + 1,
 		}))
 
 		respObj := buildResponsesObject(respID, model, finalContent, toolUses, inputTokens, outputTokens, req)

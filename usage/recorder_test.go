@@ -75,8 +75,11 @@ func TestRecorderChannelOverflowDropsWithoutBlocking(t *testing.T) {
 		r.Record(Record{TS: int64(i), Endpoint: EndpointMessages, ModelReq: "m", Model: "m", Status: 200})
 	}
 	elapsed := time.Since(start)
-	if elapsed > 10*time.Millisecond {
-		t.Fatalf("expected %d sends against a stalled writer to return in <10ms, took %v", burst, elapsed)
+	// 100ms (not the original 10ms) keeps the property under test — sends
+	// against a stalled writer don't block — without flaking under -race or a
+	// loaded CI runner, where scheduling jitter alone can exceed 10ms.
+	if elapsed > 100*time.Millisecond {
+		t.Fatalf("expected %d sends against a stalled writer to return in <100ms, took %v", burst, elapsed)
 	}
 	if r.Dropped() == 0 {
 		t.Fatalf("expected some records to be dropped once the queue filled up")

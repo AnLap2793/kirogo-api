@@ -29,10 +29,18 @@ import (
 	"time"
 )
 
-// shutdownTimeout bounds how long graceful shutdown waits for in-flight
-// requests to drain (via http.Server.Shutdown) and for buffered usage
-// records to flush (via Handler.Close) before giving up.
+// shutdownTimeout bounds how long http.Server.Shutdown waits for in-flight
+// requests (including long-lived SSE streams) to drain before giving up.
 const shutdownTimeout = 10 * time.Second
+
+// handlerCloseTimeout bounds Handler.Close (flushing buffered usage records
+// and stopping background goroutines) separately from shutdownTimeout. It
+// must NOT share a context/budget with srv.Shutdown: an in-flight SSE stream
+// can consume the entire shutdownTimeout on its own, and if Close then
+// inherited an already-expired context it would return immediately without
+// waiting for the drain, silently dropping buffered records (the exact
+// failure graceful shutdown exists to prevent).
+const handlerCloseTimeout = 5 * time.Second
 
 func main() {
 	// 配置文件路径，支持环境变量覆盖
@@ -104,13 +112,30 @@ func main() {
 		}
 	case sig := <-stop:
 		logger.Infof("Received %s, shutting down gracefully (up to %s)...", sig, shutdownTimeout)
+
+		// A second SIGINT/SIGTERM while shutdown is in progress forces an
+		// immediate exit, so an operator is never stuck waiting out the full
+		// drain window (or longer, if shutdown itself hangs) to terminate.
+		go func() {
+			sig2 := <-stop
+			logger.Warnf("Received second %s during shutdown, forcing exit", sig2)
+			os.Exit(1)
+		}()
+
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
-
 		if err := srv.Shutdown(shutdownCtx); err != nil {
 			logger.Warnf("Server shutdown error: %v", err)
 		}
-		if err := handler.Close(shutdownCtx); err != nil {
+
+		// handler.Close gets its own fresh timeout, created only after
+		// srv.Shutdown returns. A long-lived SSE stream can consume the
+		// entire shutdownTimeout on its own; reusing shutdownCtx here would
+		// hand Close an already-expired context, making it return instantly
+		// without waiting for the buffered usage-record drain.
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), handlerCloseTimeout)
+		defer closeCancel()
+		if err := handler.Close(closeCtx); err != nil {
 			logger.Warnf("Handler close error: %v", err)
 		}
 		logger.Infof("Shutdown complete")

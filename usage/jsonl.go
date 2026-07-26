@@ -101,10 +101,14 @@ func (s *store) Append(rec Record) error {
 // file for day. Caller must hold s.mu.
 func (s *store) rollLocked(day string) error {
 	if s.writer != nil {
-		_ = s.writer.Flush()
+		if err := s.writer.Flush(); err != nil {
+			logger.Warnf("[usage] flush before roll to %s failed (previous day's buffered tail may be lost): %v", day, err)
+		}
 	}
 	if s.file != nil {
-		_ = s.file.Close()
+		if err := s.file.Close(); err != nil {
+			logger.Warnf("[usage] close previous day file before roll to %s failed: %v", day, err)
+		}
 	}
 
 	if err := os.MkdirAll(s.dir, 0700); err != nil {

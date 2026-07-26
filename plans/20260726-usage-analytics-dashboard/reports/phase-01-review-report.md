@@ -68,3 +68,25 @@ Related: after a timed-out `Shutdown`, in-flight handlers are still running and 
 1. `-race` unverified on this host (no gcc/cgo). Run `CGO_ENABLED=1 go test -race ./usage/ ./proxy/` on CI/Linux before merge — static analysis found nothing, but M1's Record-after-Close scenario is exactly the kind of thing `-race` would surface under a shutdown test.
 2. Is O1 (no records for 400-class failures) intended for a later phase, or permanently out of scope? Affects phase 02 rollup accuracy claims.
 3. Should success records carry `Attempts` (O2)? Decide before phase 02 freezes the rollup schema.
+
+## Fix disposition
+
+| Finding | Disposition |
+|---|---|
+| M1 (shared shutdown context starves `handler.Close`) | **Fixed.** `main.go`: `handler.Close` now gets its own fresh `handlerCloseTimeout` (5s) context created *after* `srv.Shutdown` returns, so a long SSE drain consuming the full `shutdownTimeout` (10s) can no longer hand `Close` an already-expired ctx. |
+| O1 (no Record for 400-class failures) | **Accepted as-is (deferred), not a code fix.** Verified all `sendClaudeError(w, 400, ...)` / `sendOpenAIError(w, 400, ...)` sites in the 3 inference endpoints (`handleClaudeMessagesInternal`, `handleOpenAIChat`, `handleOpenAIResponses`): every one occurs *before* `buildReqMeta` is called (meta is built only after JSON parse + shape validation succeed). Per task scope, sites before `meta` exists are left unrecorded rather than restructuring entry-handler ordering. `ErrClassBadRequest`/`statusForErrClass` remain wired for future use (e.g. if a later phase adds a pre-meta lightweight record or moves `meta` earlier) but currently unreachable — this is expected, not a bug. |
+| O2 (success records missing `Attempts`) | **Fixed.** `successFields.Attempts` added; all 6 success call sites (`handler.go` x4, `responses_handler.go` x2) now pass `attempt + 1` (the 0-indexed retry-loop counter, converted to a 1-indexed count of distinct accounts tried) — consistent with the existing failure-site `Attempts: len(excluded)` convention. |
+| m2 (unbounded `ModelReq`) | **Fixed.** New `truncateModelField` (64 bytes) applied to both `ModelReq` and `Model` in `reqMeta.success`/`reqMeta.failure` at record-build time. |
+| m3 (byte cap overshoot-by-one-record) | **Accepted as-is** — explicitly out of scope per task instructions. |
+| m4 (`Close` doesn't wait for stats-saver's final save) | **Accepted as-is** — explicitly out of scope per task instructions. |
+| m5 (day-roll flush/close errors swallowed) | **Fixed.** `usage/jsonl.go` `rollLocked` now logs at warn level (matching the byte-cap precedent) when the pre-roll `Flush`/`Close` fails, instead of discarding the error. |
+| m6 (flaky <10ms timing assertion) | **Fixed.** `usage/recorder_test.go` bound relaxed to 100ms; the non-blocking property under test is unchanged. |
+| m7 (second SIGINT ignored during shutdown) | **Fixed.** `main.go` now spawns a goroutine on entering the shutdown branch that force-exits (`os.Exit(1)`, after a warn log) on a second signal from the same `stop` channel. |
+
+### Tests added
+`proxy/usage_meta_test.go` (new): `TestSuccessTruncatesModelFields`, `TestFailureTruncatesModelFields`, `TestTruncateModelFieldBoundary` (m2), `TestSuccessPopulatesAttempts` (O2), `TestClampAttemptsCapsAtInt8Max` (int8-safety defense-in-depth requested alongside the Attempts fix).
+
+### Verification
+- `go build ./...`, `go vet ./...`: clean.
+- `go test ./usage/... ./config/...`: all pass.
+- `go test ./...`: same 6 pre-existing failures as the reviewed baseline (2 translator: `TestClaudeToolResultMixedTextAndImage`, `TestOpenAIToolResultImageCarriedWhenFollowedByUser`; 4 network-dependent proxy: `TestClaudeNonStreamRetriesNextAccountAfterPreResponseFailure`, `TestResponsesContinuationKeepsNewInstructions`, `TestResponsesNonStreamRoundTrip`, `TestResponsesStreamSSE`) — zero new failures.

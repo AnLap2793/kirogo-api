@@ -90,6 +90,7 @@ type successFields struct {
 	CacheWrite int
 	Credits    float64
 	ToolCalls  int
+	Attempts   int // number of distinct accounts tried before this success (>=1)
 }
 
 // success builds the usage.Record for a completed request. Named so every
@@ -101,8 +102,8 @@ func (m *reqMeta) success(f successFields) usage.Record {
 		Endpoint:   m.Endpoint,
 		Stream:     m.Stream,
 		Thinking:   m.Thinking,
-		ModelReq:   m.ModelReq,
-		Model:      f.Model,
+		ModelReq:   truncateModelField(m.ModelReq),
+		Model:      truncateModelField(f.Model),
 		AccountID:  f.AccountID,
 		APIKeyID:   m.APIKeyID,
 		Client:     m.Client,
@@ -113,6 +114,7 @@ func (m *reqMeta) success(f successFields) usage.Record {
 		Credits:    f.Credits,
 		InSource:   f.InSource,
 		ToolCalls:  int16(f.ToolCalls),
+		Attempts:   clampAttempts(f.Attempts),
 		Status:     200,
 	}
 }
@@ -136,15 +138,44 @@ func (m *reqMeta) failure(f failureFields) usage.Record {
 		Endpoint:  m.Endpoint,
 		Stream:    m.Stream,
 		Thinking:  m.Thinking,
-		ModelReq:  m.ModelReq,
-		Model:     f.Model,
+		ModelReq:  truncateModelField(m.ModelReq),
+		Model:     truncateModelField(f.Model),
 		AccountID: f.AccountID,
 		APIKeyID:  m.APIKeyID,
 		Client:    m.Client,
 		Status:    f.Status,
 		ErrClass:  f.ErrClass,
-		Attempts:  int8(f.Attempts),
+		Attempts:  clampAttempts(f.Attempts),
 	}
+}
+
+// maxModelFieldBytes bounds ModelReq/Model at record-build time. ModelReq is
+// direct client input with no length limit upstream (unlike Client, which is
+// already normalized+truncated in normalizeClient); a multi-MB `model` string
+// would otherwise produce a multi-MB JSONL line per request. Model (resolver
+// output) is truncated too as defense-in-depth. 64 bytes comfortably fits any
+// real model identifier while bounding worst-case record size.
+const maxModelFieldBytes = 64
+
+func truncateModelField(s string) string {
+	if len(s) <= maxModelFieldBytes {
+		return s
+	}
+	return s[:maxModelFieldBytes]
+}
+
+// maxAttemptsRecorded caps Attempts before the int8 cast so a future increase
+// to maxAccountRetryAttempts (or an unexpected caller) can never overflow the
+// on-disk field. Negative input (should never happen) clamps to 0.
+const maxAttemptsRecorded = 127
+
+func clampAttempts(n int) int8 {
+	if n > maxAttemptsRecorded {
+		n = maxAttemptsRecorded
+	} else if n < 0 {
+		n = 0
+	}
+	return int8(n)
 }
 
 // statusForErrClass maps a usage.ErrClass value to the "HTTP-ish" status
