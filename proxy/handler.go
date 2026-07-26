@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"kiro-go/auth"
+	"kiro-go/auth/codex"
 	"kiro-go/config"
 	"kiro-go/logger"
 	"kiro-go/pool"
@@ -38,6 +39,8 @@ type Handler struct {
 	modelsCacheTime int64
 	promptCache     *promptCacheTracker
 	tokenRefreshMu  sync.Mutex
+	// codexSessions holds pending Codex OAuth login sessions (start→complete).
+	codexSessions *codex.SessionStore
 }
 
 type thinkingStreamSource int
@@ -213,6 +216,9 @@ func NewHandler() *Handler {
 	// 启动时应用代理配置
 	applyProxyConfig(config.GetProxyURL())
 
+	// Load the static Codex model catalog for backend ownership routing.
+	RegisterCodexBackend()
+
 	totalReq, successReq, failedReq, totalTokens, totalCredits := config.GetStats()
 	h := &Handler{
 		pool:            pool.GetPool(),
@@ -225,6 +231,7 @@ func NewHandler() *Handler {
 		stopRefresh:     make(chan struct{}),
 		stopStatsSaver:  make(chan struct{}),
 		promptCache:     newPromptCacheTracker(defaultPromptCacheTTL),
+		codexSessions:   codex.NewSessionStore(),
 	}
 	// 启动后台刷新
 	go h.backgroundRefresh()
@@ -262,6 +269,11 @@ func (h *Handler) refreshAllAccounts() {
 	for i := range accounts {
 		account := &accounts[i]
 		if !account.Enabled || account.AccessToken == "" {
+			continue
+		}
+		// AWS-only background refresh: Codex accounts refresh on demand and have
+		// no AWS account info, so never route them through OIDC refresh / Q usage.
+		if !isKiroAccount(account) {
 			continue
 		}
 
@@ -567,6 +579,11 @@ func (h *Handler) refreshModelsCache() {
 	aggregated := make([]ModelInfo, 0)
 	for i := range accounts {
 		account := &accounts[i]
+		// Codex model catalog is static (registered at startup); only Kiro accounts
+		// resolve their models through the AWS ListAvailableModels API.
+		if !isKiroAccount(account) {
+			continue
+		}
 		if err := h.ensureValidToken(account); err != nil {
 			logger.Warnf("[ModelsCache] Skip %s token refresh failed: %v", account.Email, err)
 			h.handleAccountFailure(account, err)
@@ -806,10 +823,16 @@ func (h *Handler) handleClaudeMessagesInternal(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	// 解析模型和 thinking 模式
+	// Resolve the owning backend and canonical model; thinking also honors the
+	// Claude-specific thinking config, not just the suffix.
 	thinkingCfg := config.GetThinkingConfig()
-	actualModel, thinking := resolveClaudeThinkingMode(req.Model, req.Thinking, thinkingCfg.Suffix)
-	req.Model = actualModel
+	res, err := ResolveModelBackend(req.Model, thinkingCfg.Suffix)
+	if err != nil {
+		h.sendClaudeError(w, 400, "invalid_request_error", err.Error())
+		return
+	}
+	thinking := res.Thinking || isClaudeThinkingRequested(req.Thinking)
+	req.Model = res.Canonical
 	effectiveReq := cloneClaudeRequestForThinking(&req, thinking)
 	thinkingResponseOpts := resolveClaudeThinkingResponseOptions(req.Thinking, thinkingCfg.ClaudeFormat)
 	estimatedInputTokens := estimateClaudeRequestInputTokens(effectiveReq)
@@ -818,17 +841,27 @@ func (h *Handler) handleClaudeMessagesInternal(w http.ResponseWriter, r *http.Re
 	// 转换请求
 	kiroPayload := ClaudeToKiro(&req, thinking)
 
+	// Typed request copy for Codex; Kiro uses the translated payload.
+	claudeReq := req
+	breq := &BackendRequest{
+		Source:      FormatClaude,
+		Claude:      &claudeReq,
+		ClientModel: res.Canonical,
+		Thinking:    thinking,
+		Backend:     res.Backend,
+	}
+
 	// Stream or non-stream
 	apiKeyID := apiKeyIDFromContext(r.Context())
 	if req.Stream {
-		h.handleClaudeStream(w, kiroPayload, req.Model, thinking, thinkingResponseOpts, estimatedInputTokens, cacheProfile, apiKeyID)
+		h.handleClaudeStream(w, breq, kiroPayload, req.Model, thinking, thinkingResponseOpts, estimatedInputTokens, cacheProfile, apiKeyID)
 	} else {
-		h.handleClaudeNonStream(w, kiroPayload, req.Model, thinking, thinkingResponseOpts, estimatedInputTokens, cacheProfile, apiKeyID)
+		h.handleClaudeNonStream(w, breq, kiroPayload, req.Model, thinking, thinkingResponseOpts, estimatedInputTokens, cacheProfile, apiKeyID)
 	}
 }
 
 // handleClaudeStream Claude 流式响应
-func (h *Handler) handleClaudeStream(w http.ResponseWriter, payload *KiroPayload, model string, thinking bool, thinkingOpts claudeThinkingResponseOptions, estimatedInputTokens int, cacheProfile *promptCacheProfile, apiKeyID string) {
+func (h *Handler) handleClaudeStream(w http.ResponseWriter, breq *BackendRequest, payload *KiroPayload, model string, thinking bool, thinkingOpts claudeThinkingResponseOptions, estimatedInputTokens int, cacheProfile *promptCacheProfile, apiKeyID string) {
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -870,15 +903,17 @@ func (h *Handler) handleClaudeStream(w http.ResponseWriter, payload *KiroPayload
 	}
 
 	for attempt := 0; attempt < maxAccountRetryAttempts; attempt++ {
-		account := h.pool.GetNextForModelExcluding(model, excluded)
+		account := h.pool.GetNextForBackendModelExcluding(breq.Backend, model, excluded)
 		if account == nil {
 			break
 		}
-		if err := h.ensureValidToken(account); err != nil {
-			lastErr = err
-			excluded[account.ID] = true
-			h.handleAccountFailure(account, err)
-			continue
+		if isKiroAccount(account) {
+			if err := h.ensureValidToken(account); err != nil {
+				lastErr = err
+				excluded[account.ID] = true
+				h.handleAccountFailure(account, err)
+				continue
+			}
 		}
 		cacheUsage := h.promptCache.Compute(account.ID, cacheProfile)
 		messageStartUsage = cacheUsage
@@ -1198,7 +1233,7 @@ func (h *Handler) handleClaudeStream(w http.ResponseWriter, payload *KiroPayload
 			},
 		}
 
-		err := CallKiroAPI(account, payload, callback)
+		err := dispatchBackendReq(account, breq, payload, callback)
 		if err != nil {
 			lastErr = err
 			excluded[account.ID] = true
@@ -1343,20 +1378,22 @@ func (h *Handler) recordFailure() {
 }
 
 // handleClaudeNonStream Claude 非流式响应
-func (h *Handler) handleClaudeNonStream(w http.ResponseWriter, payload *KiroPayload, model string, thinking bool, thinkingOpts claudeThinkingResponseOptions, estimatedInputTokens int, cacheProfile *promptCacheProfile, apiKeyID string) {
+func (h *Handler) handleClaudeNonStream(w http.ResponseWriter, breq *BackendRequest, payload *KiroPayload, model string, thinking bool, thinkingOpts claudeThinkingResponseOptions, estimatedInputTokens int, cacheProfile *promptCacheProfile, apiKeyID string) {
 	excluded := make(map[string]bool)
 	var lastErr error
 
 	for attempt := 0; attempt < maxAccountRetryAttempts; attempt++ {
-		account := h.pool.GetNextForModelExcluding(model, excluded)
+		account := h.pool.GetNextForBackendModelExcluding(breq.Backend, model, excluded)
 		if account == nil {
 			break
 		}
-		if err := h.ensureValidToken(account); err != nil {
-			lastErr = err
-			excluded[account.ID] = true
-			h.handleAccountFailure(account, err)
-			continue
+		if isKiroAccount(account) {
+			if err := h.ensureValidToken(account); err != nil {
+				lastErr = err
+				excluded[account.ID] = true
+				h.handleAccountFailure(account, err)
+				continue
+			}
 		}
 		cacheUsage := h.promptCache.Compute(account.ID, cacheProfile)
 
@@ -1390,7 +1427,7 @@ func (h *Handler) handleClaudeNonStream(w http.ResponseWriter, payload *KiroPayl
 			},
 		}
 
-		err := CallKiroAPI(account, payload, callback)
+		err := dispatchBackendReq(account, breq, payload, callback)
 		if err != nil {
 			lastErr = err
 			excluded[account.ID] = true
@@ -1497,24 +1534,39 @@ func (h *Handler) handleOpenAIChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 解析模型和 thinking 模式
+	// Resolve the owning backend and canonical model before alias mapping.
 	thinkingCfg := config.GetThinkingConfig()
-	actualModel, thinking := ParseModelAndThinking(req.Model, thinkingCfg.Suffix)
-	req.Model = actualModel
-	estimatedInputTokens := estimateOpenAIRequestInputTokens(&req)
+	res, err := ResolveModelBackend(req.Model, thinkingCfg.Suffix)
+	if err != nil {
+		h.sendOpenAIError(w, 400, "invalid_request_error", err.Error())
+		return
+	}
+	thinking := res.Thinking
+	req.Model = res.Canonical
 
+	// Keep a typed request copy for Codex; Kiro uses the translated payload.
+	chatReq := req
+	breq := &BackendRequest{
+		Source:      FormatChatCompletions,
+		Chat:        &chatReq,
+		ClientModel: res.Canonical,
+		Thinking:    thinking,
+		Backend:     res.Backend,
+	}
+
+	estimatedInputTokens := estimateOpenAIRequestInputTokens(&req)
 	kiroPayload := OpenAIToKiro(&req, thinking)
 
 	apiKeyID := apiKeyIDFromContext(r.Context())
 	if req.Stream {
-		h.handleOpenAIStream(w, kiroPayload, req.Model, thinking, estimatedInputTokens, apiKeyID)
+		h.handleOpenAIStream(w, breq, kiroPayload, req.Model, thinking, estimatedInputTokens, apiKeyID)
 	} else {
-		h.handleOpenAINonStream(w, kiroPayload, req.Model, thinking, estimatedInputTokens, apiKeyID)
+		h.handleOpenAINonStream(w, breq, kiroPayload, req.Model, thinking, estimatedInputTokens, apiKeyID)
 	}
 }
 
 // handleOpenAIStream OpenAI 流式响应
-func (h *Handler) handleOpenAIStream(w http.ResponseWriter, payload *KiroPayload, model string, thinking bool, estimatedInputTokens int, apiKeyID string) {
+func (h *Handler) handleOpenAIStream(w http.ResponseWriter, breq *BackendRequest, payload *KiroPayload, model string, thinking bool, estimatedInputTokens int, apiKeyID string) {
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -1533,15 +1585,18 @@ func (h *Handler) handleOpenAIStream(w http.ResponseWriter, payload *KiroPayload
 	var lastErr error
 
 	for attempt := 0; attempt < maxAccountRetryAttempts; attempt++ {
-		account := h.pool.GetNextForModelExcluding(model, excluded)
+		account := h.pool.GetNextForBackendModelExcluding(breq.Backend, model, excluded)
 		if account == nil {
 			break
 		}
-		if err := h.ensureValidToken(account); err != nil {
-			lastErr = err
-			excluded[account.ID] = true
-			h.handleAccountFailure(account, err)
-			continue
+		// Kiro token refresh is AWS-specific; Codex refreshes on demand inside its backend.
+		if isKiroAccount(account) {
+			if err := h.ensureValidToken(account); err != nil {
+				lastErr = err
+				excluded[account.ID] = true
+				h.handleAccountFailure(account, err)
+				continue
+			}
 		}
 
 		var toolCalls []ToolCall
@@ -1825,7 +1880,7 @@ func (h *Handler) handleOpenAIStream(w http.ResponseWriter, payload *KiroPayload
 			},
 		}
 
-		err := CallKiroAPI(account, payload, callback)
+		err := dispatchBackendReq(account, breq, payload, callback)
 		if err != nil {
 			lastErr = err
 			excluded[account.ID] = true
@@ -1903,20 +1958,22 @@ func (h *Handler) handleOpenAIStream(w http.ResponseWriter, payload *KiroPayload
 }
 
 // handleOpenAINonStream OpenAI 非流式响应
-func (h *Handler) handleOpenAINonStream(w http.ResponseWriter, payload *KiroPayload, model string, thinking bool, estimatedInputTokens int, apiKeyID string) {
+func (h *Handler) handleOpenAINonStream(w http.ResponseWriter, breq *BackendRequest, payload *KiroPayload, model string, thinking bool, estimatedInputTokens int, apiKeyID string) {
 	excluded := make(map[string]bool)
 	var lastErr error
 
 	for attempt := 0; attempt < maxAccountRetryAttempts; attempt++ {
-		account := h.pool.GetNextForModelExcluding(model, excluded)
+		account := h.pool.GetNextForBackendModelExcluding(breq.Backend, model, excluded)
 		if account == nil {
 			break
 		}
-		if err := h.ensureValidToken(account); err != nil {
-			lastErr = err
-			excluded[account.ID] = true
-			h.handleAccountFailure(account, err)
-			continue
+		if isKiroAccount(account) {
+			if err := h.ensureValidToken(account); err != nil {
+				lastErr = err
+				excluded[account.ID] = true
+				h.handleAccountFailure(account, err)
+				continue
+			}
 		}
 
 		var content string
@@ -1942,7 +1999,7 @@ func (h *Handler) handleOpenAINonStream(w http.ResponseWriter, payload *KiroPayl
 			},
 		}
 
-		err := CallKiroAPI(account, payload, callback)
+		err := dispatchBackendReq(account, breq, payload, callback)
 		if err != nil {
 			lastErr = err
 			excluded[account.ID] = true
@@ -2108,6 +2165,10 @@ func (h *Handler) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 		h.apiStartIamSso(w, r)
 	case path == "/auth/iam-sso/complete" && r.Method == "POST":
 		h.apiCompleteIamSso(w, r)
+	case path == "/auth/codex/start" && r.Method == "POST":
+		h.apiStartCodexAuth(w, r)
+	case path == "/auth/codex/complete" && r.Method == "POST":
+		h.apiCompleteCodexAuth(w, r)
 	case path == "/auth/builderid/start" && r.Method == "POST":
 		h.apiStartBuilderIdLogin(w, r)
 	case path == "/auth/builderid/poll" && r.Method == "POST":
@@ -2190,6 +2251,7 @@ func (h *Handler) apiGetAccounts(w http.ResponseWriter, r *http.Request) {
 			"nickname":          a.Nickname,
 			"authMethod":        a.AuthMethod,
 			"provider":          a.Provider,
+			"backend":           a.EffectiveBackend(),
 			"region":            a.Region,
 			"enabled":           a.Enabled,
 			"banStatus":         a.BanStatus,
@@ -2362,6 +2424,11 @@ func (h *Handler) apiGetAccountOverage(w http.ResponseWriter, r *http.Request, i
 		json.NewEncoder(w).Encode(map[string]string{"error": "Account not found"})
 		return
 	}
+	if !isKiroAccount(account) {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": "overage status is not supported for codex accounts"})
+		return
+	}
 
 	snap, err := FetchOverageStatus(account)
 	if err != nil {
@@ -2409,6 +2476,11 @@ func (h *Handler) apiSetAccountOverage(w http.ResponseWriter, r *http.Request, i
 	if account == nil {
 		w.WriteHeader(404)
 		json.NewEncoder(w).Encode(map[string]string{"error": "Account not found"})
+		return
+	}
+	if !isKiroAccount(account) {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": "overage toggle is not supported for codex accounts"})
 		return
 	}
 
@@ -2502,6 +2574,11 @@ func (h *Handler) apiBatchAccounts(w http.ResponseWriter, r *http.Request) {
 			}
 			if account == nil {
 				failCount++
+				continue
+			}
+			// AWS-only batch refresh: Codex accounts use on-demand OAuth refresh,
+			// never the AWS OIDC endpoint. Skip them so batch refresh stays Kiro-only.
+			if !isKiroAccount(account) {
 				continue
 			}
 			// 刷新 token
@@ -3146,7 +3223,7 @@ func (h *Handler) apiTestAccount(w http.ResponseWriter, r *http.Request, id stri
 		OnContextUsage: func(pct float64) {},
 	}
 
-	err := CallKiroAPI(account, kiroPayload, callback)
+	err := dispatchBackend(account, kiroPayload, callback)
 	if err != nil {
 		w.WriteHeader(500)
 		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
@@ -3174,6 +3251,14 @@ func (h *Handler) apiRefreshAccount(w http.ResponseWriter, r *http.Request, id s
 	if account == nil {
 		w.WriteHeader(404)
 		json.NewEncoder(w).Encode(map[string]string{"error": "Account not found"})
+		return
+	}
+
+	// AWS-only: usage/subscription info is a Kiro/AWS Q concept. Codex accounts have
+	// no equivalent, so reject rather than issue AWS calls with a Codex token.
+	if !isKiroAccount(account) {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": "account info refresh is not supported for codex accounts"})
 		return
 	}
 
@@ -3620,6 +3705,12 @@ func (h *Handler) apiExportAccounts(w http.ResponseWriter, r *http.Request) {
 
 	exportAccounts := make([]ExportAccount, 0, len(accounts))
 	for _, a := range accounts {
+		// Kiro-format export only represents AWS/Kiro credentials. Codex accounts
+		// have no Kiro credential shape, so they are skipped rather than emitted as
+		// malformed Kiro entries.
+		if !isKiroAccount(&a) {
+			continue
+		}
 		// 映射 provider 到 idp
 		idp := a.Provider
 		if idp == "" {

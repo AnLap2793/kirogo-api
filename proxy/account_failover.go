@@ -73,6 +73,10 @@ func (h *Handler) disableAccountOverage(account *config.Account) {
 	if account == nil {
 		return
 	}
+	// Overage is an AWS Q concept; Codex accounts never hit this AWS path.
+	if !isKiroAccount(account) {
+		return
+	}
 
 	snap, fetchErr := FetchOverageStatus(account)
 	if fetchErr != nil {

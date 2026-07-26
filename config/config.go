@@ -47,8 +47,14 @@ type Account struct {
 	ClientID     string `json:"clientId,omitempty"`     // OIDC client ID (for IdC auth)
 	ClientSecret string `json:"clientSecret,omitempty"` // OIDC client secret (for IdC auth)
 	KiroApiKey   string `json:"kiroApiKey,omitempty"`   // API key credential for headless auth (used directly as bearer token)
-	AuthMethod   string `json:"authMethod"`             // Authentication method: "idc" (AWS IdC), "social" (GitHub/Google), or "api_key"
+	AuthMethod   string `json:"authMethod"`             // Authentication method: "idc" (AWS IdC), "social" (GitHub/Google), "api_key", or "codex_oauth"
 	Provider     string `json:"provider,omitempty"`     // Identity provider name (e.g., "BuilderId", "GitHub")
+
+	// Backend selects the upstream that serves generation for this account.
+	// Empty is treated as "kiro" for backward compatibility with existing configs.
+	// Provider (above) keeps its identity-provider meaning; Backend is upstream only.
+	Backend        string `json:"backend,omitempty"`        // Upstream backend: "kiro" (default) or "codex"
+	CodexAccountID string `json:"codexAccountId,omitempty"` // ChatGPT account ID for Codex backend (from OAuth ID token)
 	Region       string `json:"region"`                 // AWS region (fallback for both auth and API region)
 	AuthRegion   string `json:"authRegion,omitempty"`   // Region for token refresh endpoints; falls back to region
 	ApiRegion    string `json:"apiRegion,omitempty"`    // Region for API request hosts; falls back to region
@@ -427,6 +433,9 @@ func GetEnabledAccounts() []Account {
 }
 
 func AddAccount(account Account) error {
+	if err := ValidateAccountBackend(&account); err != nil {
+		return err
+	}
 	cfgLock.Lock()
 	defer cfgLock.Unlock()
 	cfg.Accounts = append(cfg.Accounts, account)
@@ -434,6 +443,9 @@ func AddAccount(account Account) error {
 }
 
 func UpdateAccount(id string, account Account) error {
+	if err := ValidateAccountBackend(&account); err != nil {
+		return err
+	}
 	cfgLock.Lock()
 	defer cfgLock.Unlock()
 	for i, a := range cfg.Accounts {

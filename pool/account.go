@@ -186,7 +186,19 @@ func (p *AccountPool) GetNextForModel(model string) *config.Account {
 }
 
 // GetNextForModelExcluding 获取下一个支持指定模型的可用账号，并跳过指定账号。
+// Backend-agnostic: considers accounts of any backend (legacy behavior).
 func (p *AccountPool) GetNextForModelExcluding(model string, excluded map[string]bool) *config.Account {
+	return p.GetNextForBackendModelExcluding("", model, excluded)
+}
+
+// GetNextForBackendModelExcluding selects the next available account that belongs
+// to the given backend and supports the model, skipping excluded accounts.
+//
+// When backend is empty, any backend is eligible (legacy path). When non-empty,
+// only accounts whose EffectiveBackend matches are considered — this is what keeps
+// failover strictly within one backend and prevents a Codex model from ever being
+// dispatched to a Kiro account (and vice versa).
+func (p *AccountPool) GetNextForBackendModelExcluding(backend, model string, excluded map[string]bool) *config.Account {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
@@ -199,6 +211,10 @@ func (p *AccountPool) GetNextForModelExcluding(model string, excluded map[string
 	n := len(p.accounts)
 	seen := make(map[string]bool)
 
+	backendMatches := func(acc *config.Account) bool {
+		return backend == "" || acc.EffectiveBackend() == backend
+	}
+
 	for i := 0; i < n; i++ {
 		idx := atomic.AddUint64(&p.currentIndex, 1) % uint64(n)
 		acc := &p.accounts[idx]
@@ -208,6 +224,10 @@ func (p *AccountPool) GetNextForModelExcluding(model string, excluded map[string
 			continue
 		}
 		if seen[acc.ID] {
+			continue
+		}
+		if !backendMatches(acc) {
+			seen[acc.ID] = true
 			continue
 		}
 		if !p.accountHasModel(acc.ID, model) {
@@ -235,6 +255,9 @@ func (p *AccountPool) GetNextForModelExcluding(model string, excluded map[string
 	for i := range p.accounts {
 		acc := &p.accounts[i]
 		if excluded != nil && excluded[acc.ID] {
+			continue
+		}
+		if !backendMatches(acc) {
 			continue
 		}
 		if !p.accountHasModel(acc.ID, model) {

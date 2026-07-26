@@ -850,6 +850,7 @@
         getTrialBadge(a) +
         weightBadge +
         overageBadge +
+        (a.backend === 'codex' ? '<span class="badge badge-accent">Codex</span>' : '') +
         '<span class="badge badge-info">' + escapeHtml(formatAuthMethod(a.provider || a.authMethod)) + '</span>' +
         getStatusBadge(a) +
         '</div>' +
@@ -1905,6 +1906,7 @@
 
   // Add-account modal templates
   var METHOD_ICONS = {
+    codex: 'fa-solid fa-robot',
     builderid: 'fa-solid fa-id-card',
     iam: 'fa-solid fa-key',
     sso: 'fa-solid fa-shield-halved',
@@ -1929,6 +1931,7 @@
     const title = $('modalTitle');
     const body = $('modalBody');
     if (type === 'add') modalAdd(title, body);
+    else if (type === 'codex') modalCodex(title, body);
     else if (type === 'builderid') modalBuilderId(title, body);
     else if (type === 'iam') modalIam(title, body);
     else if (type === 'sso') modalSso(title, body);
@@ -1949,6 +1952,7 @@
     title.textContent = t('modal.addAccount');
     body.innerHTML =
       '<div class="method-list">' +
+      methodCard('codex', t('modal.codexTitle'), t('modal.codexDesc')) +
       methodCard('builderid', t('modal.builderIdTitle'), t('modal.builderIdDesc')) +
       methodCard('iam', t('modal.iamTitle'), t('modal.iamDesc')) +
       methodCard('sso', t('modal.ssoTitle'), t('modal.ssoDesc')) +
@@ -1983,6 +1987,33 @@
       '<div class="modal-footer"><button class="btn btn-secondary" id="builderIdCancelBtn" type="button">' + escapeHtml(t('common.cancel')) + '</button></div>' +
       '</div>';
     $('startBuilderIdBtn').addEventListener('click', startBuilderIdLogin);
+  }
+  function modalCodex(title, body) {
+    title.textContent = t('modal.codexTitle');
+    body.innerHTML =
+      '<p class="help-block">' + escapeHtml(t('modal.codexDesc')) + '</p>' +
+      '<div id="codexStep1">' +
+      '<div class="modal-footer">' +
+      '<button class="btn btn-secondary" data-modal-goto="add" type="button">' + escapeHtml(t('common.back')) + '</button>' +
+      '<button class="btn btn-primary" id="startCodexBtn" type="button">' + escapeHtml(t('codex.startLogin')) + '</button>' +
+      '</div>' +
+      '</div>' +
+      '<div id="codexStep2" class="hidden">' +
+      '<div class="form-group"><label>' + escapeHtml(t('codex.authUrl')) + '</label>' +
+      '<div class="endpoint"><span id="codexAuthUrl" class="font-mono text-xs"></span></div>' +
+      '<div class="flex gap-2 mt-2">' +
+      '<button class="btn btn-sm btn-outline flex-1" id="codexOpenBtn" type="button">' + escapeHtml(t('builderid.open')) + '</button>' +
+      '<button class="btn btn-sm btn-outline flex-1" id="codexCopyBtn" type="button">' + escapeHtml(t('common.copy')) + '</button>' +
+      '</div></div>' +
+      '<div class="form-group mt-4"><label>' + escapeHtml(t('codex.callbackUrl')) + '</label>' +
+      '<input type="text" id="codexCallbackUrl" placeholder="http://localhost:1455/auth/callback?code=...&amp;state=..." autocomplete="off" /></div>' +
+      '<p class="text-xs muted-text">' + escapeHtml(t('codex.callbackHint')) + '</p>' +
+      '<div class="modal-footer">' +
+      '<button class="btn btn-secondary" data-close-add="1" type="button">' + escapeHtml(t('common.cancel')) + '</button>' +
+      '<button class="btn btn-primary" id="completeCodexBtn" type="button">' + escapeHtml(t('codex.complete')) + '</button>' +
+      '</div>' +
+      '</div>';
+    $('startCodexBtn').addEventListener('click', startCodexLogin);
   }
   function modalIam(title, body) {
     title.textContent = t('modal.iamTitle');
@@ -2319,6 +2350,41 @@
       closeModal(); loadAccounts(); loadStats();
       toastPrimary(t('apikey.success'));
       autoRefreshNewAccount(d.id);
+    } else {
+      toastError(t('common.failed') + ': ' + (d.error || ''));
+    }
+  }
+  var codexSession = '';
+  async function startCodexLogin() {
+    const res = await api('/auth/codex/start', { method: 'POST', body: JSON.stringify({}) });
+    const d = await res.json();
+    if (d.sessionId && d.authUrl) {
+      codexSession = d.sessionId;
+      $('codexAuthUrl').textContent = d.authUrl;
+      $('codexStep1').classList.add('hidden');
+      $('codexStep2').classList.remove('hidden');
+      $('codexOpenBtn').addEventListener('click', () => window.open($('codexAuthUrl').textContent, '_blank'));
+      $('codexCopyBtn').addEventListener('click', async () => {
+        await copyText($('codexAuthUrl').textContent);
+        toast(t('common.copied'), 'primary');
+      });
+      $('completeCodexBtn').addEventListener('click', completeCodexLogin);
+    } else toastError(t('common.failed') + ': ' + (d.error || ''));
+  }
+  async function completeCodexLogin() {
+    const callbackUrl = ($('codexCallbackUrl').value || '').trim();
+    if (!callbackUrl) { toastError(t('codex.needCallback')); return; }
+    // Clear the input immediately so the code is not left visible in the DOM.
+    $('codexCallbackUrl').value = '';
+    const res = await api('/auth/codex/complete', {
+      method: 'POST',
+      body: JSON.stringify({ sessionId: codexSession, callbackUrl })
+    });
+    const d = await res.json();
+    if (d.success) {
+      codexSession = '';
+      closeModal(); loadAccounts(); loadStats();
+      toastPrimary(t('codex.success') + ': ' + (d.id || ''));
     } else {
       toastError(t('common.failed') + ': ' + (d.error || ''));
     }

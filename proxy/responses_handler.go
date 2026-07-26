@@ -104,27 +104,46 @@ func (h *Handler) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) 
 	}
 
 	thinkingCfg := config.GetThinkingConfig()
-	actualModel, thinking := ParseModelAndThinking(req.Model, thinkingCfg.Suffix)
+	res, err := ResolveModelBackend(req.Model, thinkingCfg.Suffix)
+	if err != nil {
+		h.sendOpenAIError(w, 400, "invalid_request_error", err.Error())
+		return
+	}
+	actualModel, thinking := res.Canonical, res.Thinking
 	openaiReq.Model = actualModel
 
 	estimatedInputTokens := estimateOpenAIRequestInputTokens(openaiReq)
 	kiroPayload := OpenAIToKiro(openaiReq, thinking)
 
+	// Codex reads the expanded conversation as OpenAI messages; Kiro uses the payload.
+	respReq := req
+	breq := &BackendRequest{
+		Source:       FormatResponses,
+		Responses:    &respReq,
+		ExpandedChat: openaiReq,
+		ClientModel:  res.Canonical,
+		Thinking:     thinking,
+		Backend:      res.Backend,
+	}
+
 	apiKeyID := apiKeyIDFromContext(r.Context())
 	respID := generateResponseID()
+	// Store this turn's signed reasoning under its response id so a follow-up turn
+	// that sends previous_response_id can replay it (Codex multi-turn).
+	breq.SessionKey = respID
 
 	if req.Stream {
-		h.handleResponsesStream(w, kiroPayload, actualModel, thinking, estimatedInputTokens,
+		h.handleResponsesStream(w, breq, kiroPayload, actualModel, thinking, estimatedInputTokens,
 			apiKeyID, respID, &req, storedInputCopy, storeResponse)
 		return
 	}
 
-	h.handleResponsesNonStream(w, kiroPayload, actualModel, thinking, estimatedInputTokens,
+	h.handleResponsesNonStream(w, breq, kiroPayload, actualModel, thinking, estimatedInputTokens,
 		apiKeyID, respID, &req, storedInputCopy, storeResponse)
 }
 
 func (h *Handler) handleResponsesNonStream(
-	w http.ResponseWriter, payload *KiroPayload, model string, thinking bool,
+	w http.ResponseWriter, breq *BackendRequest, payload *KiroPayload, model string, thinking bool,
 	estimatedInputTokens int, apiKeyID, respID string,
 	req *ResponsesRequest, storedInput json.RawMessage, storeResponse bool,
 ) {
@@ -132,15 +151,17 @@ func (h *Handler) handleResponsesNonStream(
 	var lastErr error
 
 	for attempt := 0; attempt < maxAccountRetryAttempts; attempt++ {
-		account := h.pool.GetNextForModelExcluding(model, excluded)
+		account := h.pool.GetNextForBackendModelExcluding(breq.Backend, model, excluded)
 		if account == nil {
 			break
 		}
-		if err := h.ensureValidToken(account); err != nil {
-			lastErr = err
-			excluded[account.ID] = true
-			h.handleAccountFailure(account, err)
-			continue
+		if isKiroAccount(account) {
+			if err := h.ensureValidToken(account); err != nil {
+				lastErr = err
+				excluded[account.ID] = true
+				h.handleAccountFailure(account, err)
+				continue
+			}
 		}
 
 		var content, reasoningContent string
@@ -165,7 +186,7 @@ func (h *Handler) handleResponsesNonStream(
 			},
 		}
 
-		err := CallKiroAPI(account, payload, callback)
+		err := dispatchBackendReq(account, breq, payload, callback)
 		if err != nil {
 			lastErr = err
 			excluded[account.ID] = true
@@ -270,7 +291,7 @@ func buildResponsesObject(
 }
 
 func (h *Handler) handleResponsesStream(
-	w http.ResponseWriter, payload *KiroPayload, model string, thinking bool,
+	w http.ResponseWriter, breq *BackendRequest, payload *KiroPayload, model string, thinking bool,
 	estimatedInputTokens int, apiKeyID, respID string,
 	req *ResponsesRequest, storedInput json.RawMessage, storeResponse bool,
 ) {
@@ -315,15 +336,17 @@ func (h *Handler) handleResponsesStream(
 	responseStarted := false
 
 	for attempt := 0; attempt < maxAccountRetryAttempts; attempt++ {
-		account := h.pool.GetNextForModelExcluding(model, excluded)
+		account := h.pool.GetNextForBackendModelExcluding(breq.Backend, model, excluded)
 		if account == nil {
 			break
 		}
-		if err := h.ensureValidToken(account); err != nil {
-			lastErr = err
-			excluded[account.ID] = true
-			h.handleAccountFailure(account, err)
-			continue
+		if isKiroAccount(account) {
+			if err := h.ensureValidToken(account); err != nil {
+				lastErr = err
+				excluded[account.ID] = true
+				h.handleAccountFailure(account, err)
+				continue
+			}
 		}
 
 		send("response.in_progress", map[string]interface{}{
@@ -467,7 +490,7 @@ func (h *Handler) handleResponsesStream(
 			},
 		}
 
-		err := CallKiroAPI(account, payload, callback)
+		err := dispatchBackendReq(account, breq, payload, callback)
 		if err != nil {
 			if !responseStarted {
 				lastErr = err
