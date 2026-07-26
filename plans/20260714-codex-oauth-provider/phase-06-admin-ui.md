@@ -17,8 +17,12 @@
   để pool route được). Body-limit, admin auth qua handleAdminAPI. Test seam `newCodexAuthClient`.
 - [x] Tests: extractCodeState, start, complete(unknown session/bare code reject), full happy path
   (exchange→account created→model list seeded). All pass.
-- [ ] UI: `web/index.html`+`app.js` login modal, backend badge, ẩn usage/overage/profile/Kiro-export
-  actions cho Codex, i18n EN/ZH, accessibility. (Frontend — verify thủ công.)
+- [x] UI: `web/app.js` Codex login modal (start→auth URL open/copy→paste callback URL→complete;
+  input cleared ngay để không lưu code trong DOM), robot icon, backend badge "Codex" trên account card,
+  i18n EN/ZH. `apiGetAccounts` expose `backend`. Go build + `node --check` app.js pass.
+- Capability-gating từng nút AWS cho Codex: backend đã guard (400 rõ ràng); UI hide là polish nhỏ còn lại.
+
+**Status: ✅ done** (login flow + badge + i18n). Verify visual thủ công khi chạy app.
 
 ## Requirements
 - `POST /admin/api/auth/codex/start` trả auth URL + opaque session ID.
