@@ -7,8 +7,8 @@
 
 ## Overview
 - **Priority:** P1
-- **Status:** pending
-- **Effort:** ~2.5h
+- **Status:** completed
+- **Effort:** ~2.5h (actual: also absorbed phase-02 review follow-ups M2/M4/L1/L8)
 - Expose the phase-02 query layer over `/admin/api/usage/*`, reusing the existing admin auth and
   JSON conventions exactly.
 
@@ -86,15 +86,23 @@ the JSON contract is greppable in one place (phase 04 reads it).
 5. Smoke test each with `httptest` + a seeded store.
 
 ## Todo List
-- [ ] View structs + `resolveLabels`
-- [ ] `parseRange` with clamping and `auto` granularity
-- [ ] `apiUsageSummary`
-- [ ] `apiUsageTimeSeries`
-- [ ] `apiUsageBreakdown`
-- [ ] `apiUsageRequests`
-- [ ] 4 routes registered in `handleAdminAPI`
-- [ ] `enabled:false` short-circuit path
-- [ ] httptest coverage incl. 401 without password and 400 on bad params
+- [x] View structs + `resolveLabels`
+- [x] `parseRange` with clamping and `auto` granularity
+- [x] `apiUsageSummary`
+- [x] `apiUsageTimeSeries`
+- [x] `apiUsageBreakdown`
+- [x] `apiUsageRequests`
+- [x] 4 routes registered in `handleAdminAPI`
+- [x] `enabled:false` short-circuit path
+- [x] httptest coverage incl. 401 without password and 400 on bad params
+- [x] (added mid-phase, phase-02 review follow-up M2) wire `config.GetUsageConfig()`
+      retention values into `usage.New(...)` in `NewHandler` — was a dead config knob
+- [x] (added mid-phase, phase-02 review follow-up M4) clamp `/usage/timeseries` point
+      count defensively (`maxTimeSeriesPoints`) before calling `usage.TimeSeries`
+- [x] (added mid-phase, phase-02 review follow-up L1) day-align `/usage/summary`'s
+      range so `Summary`'s previous-period math is always exact
+- [x] (added mid-phase, phase-02 review follow-up L8) nil-check `Rollup()` in every
+      handler that calls it (already present in the original implementation)
 
 ## Success Criteria
 - `curl -H 'X-Admin-Password: …' /admin/api/usage/summary` returns a populated object after

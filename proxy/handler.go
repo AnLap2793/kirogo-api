@@ -227,8 +227,11 @@ func NewHandler() *Handler {
 
 	usageCfg := config.GetUsageConfig()
 	usageRecorder := usage.New(usage.Options{
-		Dir:     filepath.Join(config.GetConfigDir(), "usage"),
-		Enabled: usageCfg.Enabled,
+		Dir:                 filepath.Join(config.GetConfigDir(), "usage"),
+		Enabled:             usageCfg.Enabled,
+		RawRetentionDays:    usageCfg.RetentionRawDays,
+		HourlyRetentionDays: usageCfg.RetentionHourlyDays,
+		DailyRetentionDays:  usageCfg.RetentionDailyDays,
 	})
 
 	totalReq, successReq, failedReq, totalTokens, totalCredits := config.GetStats()
@@ -2234,6 +2237,14 @@ func (h *Handler) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 		h.apiGetStats(w, r)
 	case path == "/stats/reset" && r.Method == "POST":
 		h.apiResetStats(w, r)
+	case path == "/usage/summary" && r.Method == "GET":
+		h.apiUsageSummary(w, r)
+	case path == "/usage/timeseries" && r.Method == "GET":
+		h.apiUsageTimeSeries(w, r)
+	case path == "/usage/breakdown" && r.Method == "GET":
+		h.apiUsageBreakdown(w, r)
+	case path == "/usage/requests" && r.Method == "GET":
+		h.apiUsageRequests(w, r)
 	case path == "/generate-machine-id" && r.Method == "GET":
 		h.apiGenerateMachineId(w, r)
 	case path == "/thinking" && r.Method == "GET":
