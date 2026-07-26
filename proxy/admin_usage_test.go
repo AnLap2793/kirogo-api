@@ -387,11 +387,12 @@ func itoa(n int64) string {
 // --- Locale key parity --------------------------------------------------
 //
 // usageLocaleFiles lists every dashboard locale file the panel ships today.
-// Adding a new locale (e.g. vi.json, phase 07 of this plan) is a one-line
-// addition here — TestUsageDashboardLocalesHaveIdenticalKeySets then verifies
-// its key set against every locale already in this slice with no other code
-// change required.
-var usageLocaleFiles = []string{"en.json", "zh.json"}
+// Adding a new locale is a one-line addition here —
+// TestUsageDashboardLocalesHaveIdenticalKeySets then verifies its key set
+// against every locale already in this slice with no other code change
+// required. vi.json (phase 07 of this plan) added Vietnamese support for the
+// whole admin panel.
+var usageLocaleFiles = []string{"en.json", "zh.json", "vi.json"}
 
 // TestUsageDashboardLocalesHaveIdenticalKeySets guards against the two-way
 // human error of adding a key to one locale file and forgetting the other

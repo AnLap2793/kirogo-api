@@ -16,7 +16,7 @@ If this project helps you, a Star would mean a lot.
 - Multi-account pool with round-robin load balancing
 - Auto token refresh, SSE streaming, Web admin panel
 - Multiple auth: AWS Builder ID, IAM Identity Center (Enterprise SSO), SSO Token, local cache, credentials JSON
-- Usage tracking, account import/export, i18n (CN / EN)
+- Usage tracking, account import/export, i18n (CN / EN / VI)
 - Usage analytics dashboard: per-request metrics (models, clients, API keys, accounts, latency,
   errors), time-series charts, breakdowns, and a filterable request log
 - Support configuring outbound proxy (SOCKS5 / HTTP)

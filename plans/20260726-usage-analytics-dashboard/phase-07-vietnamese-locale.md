@@ -8,7 +8,7 @@
 
 ## Overview
 - Priority: P3 (after dashboard ships)
-- Status: pending
+- Status: completed
 - Add full Vietnamese translation `web/locales/vi.json` for the ENTIRE admin panel (not just the
   new dashboard) and extend the language switcher from hardcoded 2-way zh/en to 3 locales.
 
@@ -56,13 +56,14 @@ zh/en ternaries with a `LOCALES = ['zh','en','vi']` array driving cycle + labels
    spot-check buttons, table headers, stat tiles).
 
 ## Todo List
-- [ ] Key-parity diff script (en vs zh vs vi) — can live in phase-06 test harness
-- [ ] `vi.json` full translation
-- [ ] `lang.vi` key in en/zh/vi
-- [ ] 3-way switcher in app.js
-- [ ] vi buttons in index.html (login + header)
-- [ ] README / README_CN i18n mention
-- [ ] Visual pass all tabs in vi (incl. new Usage tab)
+- [x] Key-parity diff script (en vs zh vs vi) — extended phase-06 test harness (`usageLocaleFiles`)
+- [x] `vi.json` full translation (545 keys, matches en/zh exactly)
+- [x] `lang.vi` key in en/zh/vi
+- [x] 3-way switcher in app.js (`LOCALES` const + cycle + label lookup)
+- [x] vi buttons in index.html (login + header)
+- [x] README / README_CN i18n mention
+- [ ] Visual pass all tabs in vi (incl. new Usage tab) — not performed (no browser/visual
+      tooling in this session); recommend manual spot-check before merge, see Risk Assessment
 
 ## Success Criteria
 - Parity test: key sets of en/zh/vi are identical (fails CI on drift).
